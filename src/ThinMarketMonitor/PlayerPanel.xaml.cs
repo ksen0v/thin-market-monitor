@@ -92,6 +92,9 @@ internal sealed partial class PlayerPanel : UserControl, IDisposable
                 lookupChanged |= bitMartUnavailable.Add(market);
         }
         if (updated || lookupChanged) RebuildCoins();
+        if (updated && replay is { } active)
+            for (int i = 0; i < ladders.Length; i++)
+                ladders[i].CatalogTick = PriceTick(active.Entry.Info.Markets[i].Market);
     }
 
     private void RebuildCoins()
@@ -411,7 +414,7 @@ internal sealed partial class PlayerPanel : UserControl, IDisposable
         simulationMarks = new PlayerSimMark?[entry.Info.Markets.Length];
         SetNotice(entry.Index.EndReason);
         var tapeGaps = entry.Index.Gaps.Where(gap => gap.Feed == PlayerFeed.Trades).ToLookup(gap => gap.Market);
-        ladders = entry.Info.Markets.Select((source, i) => new PlayerLadder(source, entry.Info.Started, PriceTick(source.Market),
+        ladders = entry.Info.Markets.Select((source, i) => new PlayerLadder(source, PriceTick(source.Market),
             settings.PlayerPreferences.Get(source.Market), tapeGaps[i].ToArray(),
             (field, next, scope) => SetLadderPreference(source.Market, field, next, scope),
             Pause, () => SetLadderVisible(i, false), (action, price, amount) => Simulate(i, action, price, amount),
@@ -559,7 +562,7 @@ internal sealed partial class PlayerPanel : UserControl, IDisposable
 
     private void ShowSimulation(int index)
     {
-        simulationMarks[index] = simulation?.View(index, position);
+        simulationMarks[index] = simulation?.View(index, position, lastFrame?.Books[index]);
         ladders[index].ShowSimulation(simulationMarks[index]);
     }
 
@@ -607,7 +610,7 @@ internal sealed partial class PlayerPanel : UserControl, IDisposable
                 lastTrades = frame.Tape.ToLookup(row => row.Market);
                 for (int i = 0; i < ladders.Length; i++)
                 {
-                    simulationMarks[i] = paper?.View(i, at);
+                    simulationMarks[i] = paper?.View(i, at, frame.Books[i]);
                     if (ladders[i].Visibility == Visibility.Visible)
                         ladders[i].Show(frame.Books[i], lastTrades[i], at, simulationMarks[i]);
                 }

@@ -34,4 +34,21 @@ internal readonly struct PlayerVolume(PlayerMarket source)
         Unit(unit) == PlayerAmountUnit.Dollars ? Dollars(price, size) : Coins(price, size);
 
     public bool Retain(PlayerPrint print, decimal minimum) => minimum <= 0 || Budget(print.Price, print.Size) >= (double)minimum;
+
+    // Futures with a fixed quote face value reduce the position by face value, even when the coin equivalent changes.
+    public double PositionSize(decimal price, double coins) => Inverse ? coins * (double)price : coins;
+    public double EntryCost(decimal price, double size) => Inverse ? size / (double)price : size * (double)price;
+    public decimal AverageEntry(double size, double cost) => (decimal)(Inverse ? size / cost : cost / size);
+
+    public PlayerSimPosition MarkPosition(PlayerSide side, double size, decimal entry, decimal? exit)
+    {
+        double mark = (double)(exit ?? entry);
+        int denomination = ExchangeApi.PriceDenomination(Market);
+        double coins = Inverse ? size / mark : size;
+        double entryCoins = Inverse ? size / (double)entry : size;
+        double? dollars = CanShowDollars ? coins * mark / denomination : null;
+        double? profit = exit is { } price
+            ? (side == PlayerSide.Buy ? 1 : -1) * entryCoins * (double)(price - entry) / denomination : null;
+        return new(side, entry, exit, coins, dollars, profit, CanShowDollars ? "$" : Market.Quote);
+    }
 }

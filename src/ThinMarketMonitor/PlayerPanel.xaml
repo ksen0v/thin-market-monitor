@@ -105,9 +105,9 @@
                                         <TextBlock Text="Глубина" VerticalAlignment="Center" Margin="0,0,7,0"/>
                                         <TextBox x:Name="DepthInput" Width="62" MinHeight="27" VerticalContentAlignment="Center"
                                                  AutomationProperties.Name="Глубина записи в процентах"
-                                                 ToolTip="Расстояние от середины спреда в каждую сторону. Лучшие bid и ask сохраняются при широком спреде."
+                                                 ToolTip="Глубина вверх от лучшей цены продажи и вниз от лучшей цены покупки."
                                                  TextChanged="DepthChanged" LostKeyboardFocus="DepthCommitted"/>
-                                        <TextBlock Text="% от спреда" Margin="6,0,0,0" Style="{StaticResource PlayerCaption}"
+                                        <TextBlock Text="% на сторону" Margin="6,0,0,0" Style="{StaticResource PlayerCaption}"
                                                    VerticalAlignment="Center"/>
                                     </StackPanel>
                                     <TextBlock x:Name="SelectionHint" Style="{StaticResource PlayerCaption}"

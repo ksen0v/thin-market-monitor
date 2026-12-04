@@ -15,19 +15,24 @@ internal sealed class PlayerLadderPlot : FrameworkElement
     private readonly Brush background = Terminal.Brush("Plot");
     private readonly Pen outline = new(Terminal.Brush("Outline"), 1);
     private readonly Pen rule = new(Terminal.Brush("GridLine"), 1);
-    private readonly Pen hiddenTrace = new(Solid(120, 122, 102), 1);
+    private readonly Pen tradeTrace = new(Solid(120, 122, 102), 1);
     private readonly Pen bestBidLine = new(Terminal.Brush("Rising"), 1), bestAskLine = new(Terminal.Brush("Falling"), 1);
+    private readonly Pen pendingBid = new(Terminal.Brush("Rising"), 1) { DashStyle = DashStyles.Dash };
+    private readonly Pen pendingAsk = new(Terminal.Brush("Falling"), 1) { DashStyle = DashStyles.Dash };
     private readonly Typeface face = new((FontFamily)Application.Current.FindResource("TerminalFont"), FontStyles.Normal,
         FontWeights.Normal, FontStretches.Normal);
     private readonly PlayerVolume volume;
     private readonly PlayerPriceGrid axis;
     private readonly PlayerGap[] tapeGaps;
     private readonly PlayerTapeSeries tape = new();
+    private readonly Func<decimal, decimal> priceBucket;
+    private readonly Func<long, long, bool> crossesGap;
     private readonly List<Bubble> bubbles = new(32);
     private readonly HashSet<(int X, decimal Low, decimal High, int Levels)> painted = [];
     private PriceRow[] rows = [];
     private bool validRows;
-    private int digits;
+    private bool tapeDirty = true;
+    private IEnumerable<PlayerTapeRow> trades = [];
     private long position;
 
     internal record struct Totals(double Coins, double Dollars, long? Orders, int Levels)
@@ -54,6 +59,8 @@ internal sealed class PlayerLadderPlot : FrameworkElement
     {
         volume = new(source);
         axis = new(source.Market.PriceTick, tick);
+        priceBucket = axis.PriceBucket;
+        crossesGap = CrossesGap;
         this.tapeGaps = tapeGaps ?? [];
         Options = options;
         ClipToBounds = true;
@@ -66,7 +73,16 @@ internal sealed class PlayerLadderPlot : FrameworkElement
     internal PlayerSimMark? Mark { get; set; }
     internal decimal Step => axis.Step;
     internal decimal? Center => axis.Center;
-    internal int VisiblePrintCount => tape.Ticks.Count(tick => !tick.Hidden);
+    internal int VisiblePrintCount { get { ReadTape(); return tape.Ticks.Count(tick => !tick.Hidden); } }
+    internal decimal? CatalogTick
+    {
+        set
+        {
+            if (axis.CatalogTick == value) return;
+            axis.CatalogTick = value;
+            RefreshGrid();
+        }
+    }
     internal int VisibleRows => Math.Max(1, (int)Math.Floor(ActualHeight / RowHeight));
     private double Top => Math.Floor((ActualHeight - VisibleRows * RowHeight) / 2);
     private double TapeWidth => Math.Floor(ActualWidth * (ActualWidth < 65 ? .25 : ActualWidth < 110 ? .30 : .43));
@@ -94,28 +110,29 @@ internal sealed class PlayerLadderPlot : FrameworkElement
 
     private void RefreshGrid()
     {
-        decimal previous = axis.Step;
         axis.Show(View, Options, VisibleRows);
-        if (axis.Step != previous && axis.Step > 0)
-        {
-            string step = PlayerLadder.Number(axis.Step);
-            int dot = step.IndexOf('.');
-            digits = dot >= 0 ? step.Length - dot - 1 : 0;
-        }
         InvalidateRows();
     }
 
     private void InvalidateRows()
     {
         validRows = false;
+        tapeDirty = true;
         InvalidateVisual();
     }
 
     public void ShowTrades(IEnumerable<PlayerTapeRow> trades, long at)
     {
-        position = at;
-        tape.Read(trades, at, axis.Step, Options, volume);
+        (this.trades, position) = (trades, at);
+        tapeDirty = true;
         InvalidateVisual();
+    }
+
+    private void ReadTape()
+    {
+        if (!tapeDirty) return;
+        tapeDirty = false;
+        tape.Read(trades, position, priceBucket, Options, volume, crossesGap);
     }
 
     public PriceHit? LevelAt(Point point)
@@ -135,16 +152,6 @@ internal sealed class PlayerLadderPlot : FrameworkElement
         return new(side, price, axis.LimitPrice(price, side), side == BookSide.Ask ? values.Ask : values.Bid);
     }
 
-    public PlayerTapeSeries.Tick? TradeAt(Point point)
-    {
-        foreach (var bubble in bubbles)
-        {
-            double x = (bubble.Center.X - point.X) / bubble.RadiusX, y = (bubble.Center.Y - point.Y) / bubble.RadiusY;
-            if (x * x + y * y <= 1) return bubble.Tick;
-        }
-        return null;
-    }
-
     protected override void OnRender(DrawingContext dc)
     {
         double width = ActualWidth, height = ActualHeight, tape = TapeWidth;
@@ -155,16 +162,31 @@ internal sealed class PlayerLadderPlot : FrameworkElement
         if (axis.Center == null) return;
         ReadRows();
         DrawBook(dc);
-
-        if (Mark is { Price: { } marker } && PriceY(marker) is { } y)
+        if (Mark?.Position is { } open) DrawPosition(dc, open);
+        if (Mark is { Pending: true, Price: { } marker } && PriceY(marker) is { } y)
         {
-            var line = new Pen(Mark.Side == PlayerSide.Buy ? bid : ask, 1)
-            {
-                DashStyle = Mark.Pending ? DashStyles.Dash : DashStyles.Dot
-            };
+            var line = Mark.Side == PlayerSide.Buy ? pendingBid : pendingAsk;
             dc.DrawLine(line, new(tape + 1, y), new(width, y));
         }
         DrawTrades(dc);
+    }
+
+    private void DrawPosition(DrawingContext dc, PlayerSimPosition open)
+    {
+        double x = TapeWidth + 1, width = Math.Max(0, ActualWidth - x);
+        double y = DisplayY(open.Entry);
+        if (open.Exit is { } exit && open.Profit is { } pnl && pnl != 0)
+        {
+            double end = DisplayY(exit);
+            if (end == y) end += exit > open.Entry ? -3 : 3;
+            double top = Math.Clamp(Math.Min(y, end), 0, ActualHeight);
+            double bottom = Math.Clamp(Math.Max(y, end), 0, ActualHeight);
+            dc.PushOpacity(.19);
+            dc.DrawRectangle(pnl > 0 ? bid : ask, null, new(x, top, width, bottom - top));
+            dc.Pop();
+        }
+        if (y >= 0 && y <= ActualHeight)
+            dc.DrawLine(open.Side == PlayerSide.Buy ? bestBidLine : bestAskLine, new(x, y), new(ActualWidth, y));
     }
 
     private void ReadRows()
@@ -175,8 +197,6 @@ internal sealed class PlayerLadderPlot : FrameworkElement
         if (rows.Length != count) rows = new PriceRow[count];
         else Array.Clear(rows);
         if (View is not { BookIssue: null } book || axis.Center == null) return;
-        decimal upper = axis.RowPrice(0, count) ?? decimal.MaxValue;
-        decimal lower = axis.RowPrice(count - 1, count) ?? 0;
         ReadSide(book.Asks, true);
         ReadSide(book.Bids, false);
 
@@ -186,15 +206,16 @@ internal sealed class PlayerLadderPlot : FrameworkElement
             while (left < right)
             {
                 int middle = left + (right - left) / 2;
-                decimal price = levels[middle].Price;
-                bool before = asks ? price < lower : price > upper && price - upper >= axis.Step;
+                double row = axis.DisplayRow(levels[middle].Price, count);
+                bool before = asks ? row >= count : row < 0;
                 if (before) left = middle + 1;
                 else right = middle;
             }
             for (int i = left; i < levels.Length; i++)
             {
                 var level = levels[i];
-                if (asks ? level.Price > upper && level.Price - upper >= axis.Step : level.Price < lower) break;
+                double display = axis.DisplayRow(level.Price, count);
+                if (asks ? display < 0 : display >= count) break;
                 if (axis.RowOf(level.Price, count) is not { } row) continue;
                 if (asks) rows[row].Ask.Add(level, volume);
                 else rows[row].Bid.Add(level, volume);
@@ -229,7 +250,7 @@ internal sealed class PlayerLadderPlot : FrameworkElement
             if (i == bestBid)
                 dc.DrawLine(bestBidLine, new(tape + .5, y + RowHeight - .5), new(width, y + RowHeight - .5));
             Brush priceColor = asks == bids ? (asks ? text : muted) : asks ? ask : bid;
-            Write(dc, price.ToString($"F{digits}", CultureInfo.InvariantCulture), tape + cell + 2, y + 1,
+            Write(dc, PlayerLadder.Number(price), tape + cell + 2, y + 1,
                 width - tape - cell - 4, priceColor, TextAlignment.Right);
         }
 
@@ -239,11 +260,12 @@ internal sealed class PlayerLadderPlot : FrameworkElement
         {
             if (width <= 3 || total.Coins < (double)Options.LevelCoinMinimum ||
                 volume.CanShowDollars && total.Dollars < (double)Options.LevelMinimum) return;
+            if (dollars && PlayerLadder.RoundDollars(total.Dollars) == 0) return;
             int tier = VolumeTier(total.Dollars);
             double bar = scale > 0 ? Math.Clamp(ScaleValue(total) / scale, 0, 1) * (width - 1) : 0;
             if (bar > 0) dc.DrawRectangle(tier < 0 ? fill : TierFills[tier], null,
                 new(x + width - bar, y + 1, bar, RowHeight - 2));
-            Write(dc, PlayerLadder.Compact(dollars ? total.Dollars : total.Coins), x + 1, y + 1, width - 3,
+            Write(dc, dollars ? PlayerLadder.WholeDollars(total.Dollars) : PlayerLadder.Compact(total.Coins), x + 1, y + 1, width - 3,
                 tier < 0 ? text : TierColors[tier], TextAlignment.Right);
         }
     }
@@ -258,15 +280,19 @@ internal sealed class PlayerLadderPlot : FrameworkElement
 
     private double? PriceY(decimal price) => axis.RowOf(price, VisibleRows) is { } row ? Top + (row + .5) * RowHeight : null;
 
+    private double DisplayY(decimal price) => Top + (axis.DisplayRow(price, VisibleRows) + .5) * RowHeight;
+
     private void DrawTrades(DrawingContext dc)
     {
         double lane = TapeWidth, height = ActualHeight;
+        ReadTape();
         if (tape.Ticks.Count == 0 || lane < 5 || height < 12) return;
         painted.Clear();
         double usdScale = Options.FullPrint > 0 ? (double)Options.FullPrint : 1_000;
+        bool dollars = volume.CanShowDollars && volume.Unit(Options.TapeUnit) == PlayerAmountUnit.Dollars;
         int rows = VisibleRows;
         dc.PushClip(new RectangleGeometry(new(0, 0, lane, height)));
-        DrawHiddenTrace(dc, lane, rows);
+        DrawTradeTrace(dc, lane, rows);
         foreach (var tick in tape.Ticks)
         {
             if (tick.Hidden) continue;
@@ -293,7 +319,8 @@ internal sealed class PlayerLadderPlot : FrameworkElement
                 tick.Amount >= (double)Options.LargeTradeFrom && (Options.LargeTradeTo == 0 || tick.Amount <= (double)Options.LargeTradeTo);
             dc.PushOpacity(bubble.Opacity);
             dc.DrawEllipse(hue, large ? new Pen(TierColors[0], 2) : outline, bubble.Center, bubble.RadiusX, bubble.RadiusY);
-            string label = bubble.RadiusX > 9 ? PlayerLadder.Compact(tick.Amount) : ShortPrint(tick.Amount);
+            string label = dollars && tick.Amount < 1000 ? PlayerLadder.WholeDollars(tick.Amount) :
+                bubble.RadiusX > 9 ? PlayerLadder.Compact(tick.Amount) : ShortPrint(tick.Amount);
             if (label.Length * 4 <= bubble.RadiusX * 2)
                 Write(dc, label, bubble.Center.X - bubble.RadiusX, bubble.Center.Y - 6, bubble.RadiusX * 2,
                     background, TextAlignment.Center, 9);
@@ -302,33 +329,44 @@ internal sealed class PlayerLadderPlot : FrameworkElement
         dc.Pop();
     }
 
-    private void DrawHiddenTrace(DrawingContext dc, double lane, int rows)
+    private void DrawTradeTrace(DrawingContext dc, double lane, int rows)
     {
-        if (tape.HiddenPrices.Count == 0) return;
+        if (tape.Trace.Count == 0) return;
         var trace = new StreamGeometry();
         using (var path = trace.Open())
         {
             long? newer = null;
-            int gap = LastGapBefore(position);
-            foreach (var trade in tape.HiddenPrices)
+            foreach (var sample in tape.Trace)
             {
-                double age = (double)(position - trade.At) / PlayerState.TradeWindow;
+                var trade = sample.Row;
+                long at = sample.Visible?.From ?? trade.At;
+                double age = (double)(position - at) / PlayerState.TradeWindow;
                 double x = PlayerTapeSeries.RightEdge(lane, age, Options.TapeMotion);
                 double row = Math.Clamp(axis.DisplayRow(trade.Print.Price, rows), -rows, rows * 2);
+                if (sample.Visible is { } tick)
+                {
+                    x -= PlayerTapeSeries.Width(tick, RowHeight) / 2;
+                    double high = Math.Clamp(axis.DisplayRow(tick.High, rows), -rows, rows * 2);
+                    double low = Math.Clamp(axis.DisplayRow(tick.Low, rows), -rows, rows * 2);
+                    row = (high + low) / 2;
+                }
                 var point = new Point(x, Top + (row + .5) * RowHeight);
-                if (newer is { } time)
-                    while (gap >= 0 && tapeGaps[gap].From >= time) gap--;
-                bool interrupted = newer != null && gap >= 0 && tapeGaps[gap].To > trade.At;
-                if (newer == null || interrupted)
+                if (newer is not { } time || CrossesGap(trade.At, time))
                 {
                     path.BeginFigure(point, isFilled: false, isClosed: false);
-                    dc.DrawEllipse(hiddenTrace.Brush, null, point, .6, .6);
+                    dc.DrawEllipse(tradeTrace.Brush, null, point, .6, .6);
                 }
                 else path.LineTo(point, isStroked: true, isSmoothJoin: true);
-                newer = trade.At;
+                newer = at;
             }
         }
-        dc.DrawGeometry(null, hiddenTrace, trace);
+        dc.DrawGeometry(null, tradeTrace, trace);
+    }
+
+    private bool CrossesGap(long older, long newer)
+    {
+        int gap = LastGapBefore(newer);
+        return gap >= 0 && tapeGaps[gap].To > older;
     }
 
     private int LastGapBefore(long time)

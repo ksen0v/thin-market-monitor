@@ -26,8 +26,8 @@ internal sealed class PlayerOptionsEditor : StackPanel
         Choice("Сжатие цены", PlayerSetting.Aggregation, values.Aggregation,
             [(PlayerAggregation.Ticks, "Кратность ×"), (PlayerAggregation.Percent, "Процент %")], (o, v) => o with { Aggregation = v });
         Integer("Кратность цены", PlayerSetting.Group, values.Group, 1, 100_000, (o, v) => o with { Group = v });
-        Amount("Шаг цены, %", PlayerSetting.Percent, values.Percent, (o, v) => o with { Percent = v }, value => value is > 0 and <= 100);
-        Amount("Базовый шаг цены", PlayerSetting.PriceTick, values.PriceTick, (o, v) => o with { PriceTick = v },
+        Amount("Глубина каждой стороны, %", PlayerSetting.Percent, values.Percent, (o, v) => o with { Percent = v }, value => value is > 0 and <= 100);
+        Amount("Шаг цены для старых записей", PlayerSetting.PriceTick, values.PriceTick, (o, v) => o with { PriceTick = v },
             value => value <= 1_000_000_000m, hint: "Ноль использует шаг биржи или шаг, восстановленный по записи.");
         Presets("Пресеты сжатия, ×", PlayerSetting.TickPresets, values.TickPresets,
             PlayerLadderSettings.IsTickPreset, (o, v) => o with { TickPresets = v });

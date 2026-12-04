@@ -6,9 +6,13 @@ internal sealed class PlayerPriceGrid(decimal? recordedTick, decimal? catalogTic
     private decimal? center;
     private PlayerLadderSettings? previous;
     private bool manual;
+    private PercentSide? percentAsks, percentBids;
+    private int percentOffset;
+    private bool Percent => previous?.Aggregation == PlayerAggregation.Percent;
 
     public decimal Step { get; private set; }
     public decimal Tick { get; private set; }
+    public decimal? CatalogTick { get; set; } = catalogTick;
     public decimal? Center => center;
     public decimal? BestBid { get; private set; }
     public decimal? BestAsk { get; private set; }
@@ -19,21 +23,37 @@ internal sealed class PlayerPriceGrid(decimal? recordedTick, decimal? catalogTic
         BestBid = view is { BookIssue: null, Bids.Length: > 0 } ? view.Bids[0].Price : null;
         BestAsk = view is { BookIssue: null, Asks.Length: > 0 } ? view.Asks[0].Price : null;
         Reference = BestBid is { } bid && BestAsk is { } ask ? bid + (ask - bid) / 2 : BestBid ?? BestAsk;
-        if (Reference is not { } reference) return;
-        observedTick ??= recordedTick is > 0 and <= 1_000_000_000m ? recordedTick :
-            catalogTick is > 0 and <= 1_000_000_000m && FitsTick(view!, catalogTick.Value) ? catalogTick : EstimateTick(view!);
-        Tick = options.PriceTick > 0 ? options.PriceTick : observedTick.Value;
+        if (Reference is not { }) return;
+        decimal tick = recordedTick is > 0 and <= 1_000_000_000m ? recordedTick.Value :
+            CatalogTick is > 0 and <= 1_000_000_000m && FitsTick(view!, CatalogTick.Value) ? CatalogTick.Value :
+            options.PriceTick > 0 ? options.PriceTick : (observedTick ??= EstimateTick(view!));
         bool scaleChanged = previous == null || previous.Aggregation != options.Aggregation ||
-            previous.Group != options.Group || previous.Percent != options.Percent || previous.PriceTick != options.PriceTick;
+            previous.Group != options.Group || previous.Percent != options.Percent || Tick != tick;
+        bool resumeCenter = previous?.AutoCenter == false && options.AutoCenter;
+        if (previous?.Aggregation != options.Aggregation || resumeCenter) manual = false;
+        previous = options;
+        Tick = tick;
+        if (Percent)
+        {
+            Step = Tick;
+            if (scaleChanged || !center.HasValue || !manual && options.AutoCenter)
+            {
+                if (!manual) percentOffset = 0;
+                CenterPercent(rows);
+            }
+            else
+            {
+                percentAsks = percentAsks?.Resize(rows / 2);
+                percentBids = percentBids?.Resize(rows - rows / 2);
+            }
+            return;
+        }
+
         if (scaleChanged)
         {
-            Step = options.Aggregation == PlayerAggregation.Ticks ? Tick * options.Group :
-                Math.Min(100_000_000_000_000m, PercentStep(reference, options.Percent, Tick));
+            Step = Tick * options.Group;
             center = center is { } old ? Bucket(old) : null;
         }
-        bool resumeCenter = previous?.AutoCenter == false && options.AutoCenter;
-        previous = options;
-        if (resumeCenter) manual = false;
         decimal target = FollowPrice(rows);
         decimal deadBand = Step * Math.Max(2, rows / 3);
         if (!center.HasValue || !manual && options.AutoCenter && Math.Abs(target - center.Value) > deadBand)
@@ -43,13 +63,24 @@ internal sealed class PlayerPriceGrid(decimal? recordedTick, decimal? catalogTic
     public void Recenter(int rows)
     {
         manual = false;
-        if (Step > 0 && Reference.HasValue) center = Bucket(FollowPrice(rows));
+        if (Step <= 0 || !Reference.HasValue) return;
+        if (Percent)
+        {
+            percentOffset = 0;
+            CenterPercent(rows);
+        }
+        else center = Bucket(FollowPrice(rows));
     }
 
     public void Scroll(int rows)
     {
         if (center is not { } price || rows == 0) return;
         manual = true;
+        if (Percent)
+        {
+            percentOffset = (int)Math.Clamp((long)percentOffset + rows, -int.MaxValue, int.MaxValue);
+            return;
+        }
         decimal shift = Step * Math.Abs(rows);
         center = rows < 0 ? Math.Max(0, price - shift) :
             shift <= decimal.MaxValue - price ? price + shift : Bucket(decimal.MaxValue);
@@ -57,9 +88,22 @@ internal sealed class PlayerPriceGrid(decimal? recordedTick, decimal? catalogTic
 
     public decimal Bucket(decimal price) => price - price % Step;
 
+    public decimal PriceBucket(decimal price)
+    {
+        if (center == null) return price;
+        if (!Percent) return Bucket(price);
+        var side = IsAsk(price) ? percentAsks : percentBids;
+        return side is { } band ? band.Price(band.Index(price), true) ?? price : price;
+    }
+
     public decimal? RowPrice(int row, int rows)
     {
         if (center is not { } price) return null;
+        if (Percent)
+        {
+            decimal index = rows / 2 - 1L + percentOffset - row;
+            return index >= 0 ? percentAsks?.Price(index, manual) : percentBids?.Price(-index - 1, manual);
+        }
         decimal shift = Step * (rows / 2 - row);
         if (shift > decimal.MaxValue - price) return null;
         decimal result = price + shift;
@@ -68,22 +112,36 @@ internal sealed class PlayerPriceGrid(decimal? recordedTick, decimal? catalogTic
 
     public int? RowOf(decimal price, int rows)
     {
-        if (center is not { } anchor || Step <= 0) return null;
-        decimal delta = anchor - Bucket(price);
-        if (Math.Abs(delta) > rows * Step) return null;
-        int row = rows / 2 + (int)(delta / Step);
-        return row >= 0 && row < rows ? row : null;
+        if (center == null || Step <= 0) return null;
+        if (Percent && !manual)
+        {
+            var side = IsAsk(price) ? percentAsks : percentBids;
+            if (side is not { } band || !band.Includes(price)) return null;
+        }
+        double display = DisplayRow(price, rows);
+        if (display < 0 || display >= rows) return null;
+        int row = (int)display;
+        return RowPrice(row, rows) != null ? row : null;
     }
 
-    public double DisplayRow(decimal price, int rows) =>
-        rows / 2 + Math.Round((double)(center!.Value - Bucket(price)) / (double)Step);
+    public double DisplayRow(decimal price, int rows)
+    {
+        if (!Percent) return rows / 2 + Math.Round((double)(center!.Value - Bucket(price)) / (double)Step);
+        double split = rows / 2 + (double)percentOffset;
+        if (IsAsk(price))
+            return percentAsks is { } asks ? split - 1 - (double)asks.Index(price) : double.NegativeInfinity;
+        return percentBids is { } bids ? split + (double)bids.Index(price) : double.PositiveInfinity;
+    }
 
-    public BookSide SideOf(decimal price) => price < Reference ? BookSide.Bid : BookSide.Ask;
+    private bool IsAsk(decimal price) => percentBids == null || percentAsks != null && price >= center;
+    public BookSide SideOf(decimal price) => (Percent ? !IsAsk(price) : price < Reference) ? BookSide.Bid : BookSide.Ask;
 
     public decimal LimitPrice(decimal price, BookSide side)
     {
         if (side == BookSide.Ask && BestBid is { } bid && price <= bid)
             return bid - bid % Tick + Tick;
+        if (side == BookSide.Bid && BestAsk is { } ask && price >= ask)
+            return Math.Max(0, ask - ask % Tick - Tick);
         return price;
     }
 
@@ -94,13 +152,44 @@ internal sealed class PlayerPriceGrid(decimal? recordedTick, decimal? catalogTic
         return Reference!.Value;
     }
 
-    private static decimal PercentStep(decimal price, decimal percent, decimal tick)
+    private void CenterPercent(int rows)
     {
-        decimal length = price * (percent / 100);
-        decimal remainder = length % tick;
-        if (remainder <= 0) return Math.Max(tick, length);
-        decimal roundedDown = length - remainder;
-        return tick <= decimal.MaxValue - roundedDown ? roundedDown + tick : roundedDown;
+        center = Reference;
+        percentAsks = BestAsk is { } ask ? PercentSide.Create(ask, Tick, previous!.Percent, rows / 2, 1) : null;
+        percentBids = BestBid is { } bid ? PercentSide.Create(bid, Tick, previous!.Percent, rows - rows / 2, -1) : null;
+    }
+
+    private readonly record struct PercentSide(decimal Best, decimal Tick, decimal Radius, decimal Levels, int Rows, int Direction)
+    {
+        public static PercentSide Create(decimal best, decimal tick, decimal percent, int rows, int direction)
+        {
+            decimal radius = best * (percent / 100m);
+            decimal levels = WholeTicks(radius, tick) + 1;
+            if (direction < 0 && radius == best && best % tick == 0) levels = Math.Max(1, levels - 1);
+            return new(best, tick, radius, levels, Math.Max(1, (int)Math.Min(rows, levels)), direction);
+        }
+
+        public PercentSide Resize(int rows) => this with { Rows = Math.Max(1, (int)Math.Min(rows, Levels)) };
+        public bool Includes(decimal price) => Direction * (price - Best) <= Radius;
+
+        // Partition the depth in whole exchange ticks. Each side starts at its own best price.
+        public decimal? Price(decimal index, bool extend)
+        {
+            if (!extend && index >= Rows) return null;
+            decimal ticks = Rows > 1 && index == Rows - 1 ? Levels - 1 : decimal.Floor(index * Levels / Rows);
+            decimal shift = ticks * Tick;
+            if (Direction > 0 && shift > decimal.MaxValue - Best) return null;
+            decimal price = Best + Direction * shift;
+            return price > 0 ? price : null;
+        }
+
+        public decimal Index(decimal price)
+        {
+            decimal ticks = WholeTicks(Math.Max(0, Direction * (price - Best)), Tick);
+            return decimal.Ceiling((ticks + 1) * Rows / Levels) - 1;
+        }
+
+        private static decimal WholeTicks(decimal distance, decimal tick) => (distance - distance % tick) / tick;
     }
 
     private static bool FitsTick(PlayerBookView view, decimal tick) =>

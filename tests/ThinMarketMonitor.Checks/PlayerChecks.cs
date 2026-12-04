@@ -148,25 +148,64 @@ internal static class PlayerChecks
         Check(PlayerPriceGrid.EstimateTick(new([new(7, 2)], [new(9, 3)], null, null)) == .01m,
             "A sparse legacy depth must not mistake the distance between occupied quotes for a tick.");
 
+        var cat = new PlayerPriceGrid(.00001m);
+        var catBook = new PlayerBookView([new(.01255m, 4)], [new(.01256m, 2), new(.01257m, 3)], null, null);
+        cat.Show(catBook, options with { Group = 1, PriceTick = .001m }, 31);
+        Check(cat.Step == .00001m && cat.RowOf(.01256m, 31) - cat.RowOf(.01257m, 31) == 1,
+            "The recorded exchange tick must take priority over a legacy fallback.");
+        cat.Show(catBook, options with { Group = 10 }, 31);
+        Check(cat.Step == .0001m && PlayerLadder.Number(cat.Bucket(.01256m)) == "0.0125" &&
+            PlayerLadder.Number(cat.Bucket(.01264m)) == "0.0126", "CAT at 10x must use the exchange tick without trailing zeroes.");
+        var wide = new PlayerPriceGrid(.01m);
+        var wideBook = new PlayerBookView([new(100, 4)], [new(120, 4)], null, null);
+        var percent = options with { Percent = 2m, Aggregation = PlayerAggregation.Percent };
+        wide.Show(wideBook, percent, 40);
+        Check(wide.RowOf(120m, 40) == 19 && wide.RowOf(100m, 40) == 20 &&
+            wide.RowOf(122.40m, 40) == 0 && wide.RowOf(98m, 40) == 39 &&
+            wide.RowPrice(0, 40) == 122.40m && wide.RowPrice(39, 40) == 98m &&
+            wide.RowOf(122.41m, 40) == null && wide.RowOf(97.99m, 40) == null,
+            "The full percent band must start at each quote, excluding the spread and any prices outside the band.");
+        wide.Scroll(4);
+        Check(wide.RowOf(120m, 40) == 23 && wide.RowOf(100m, 40) == 24 && wide.RowOf(122.41m, 40) != null,
+            "Panning must move both sides together and expose levels beyond the centered display band.");
+        wide.Recenter(40);
+        Check(wide.RowOf(100m, 40) == 20, "Centering must return to the two best quotes.");
+
         var market = new PlayerVolume(spot);
         var tape = new PlayerTapeSeries();
-        var first = new PlayerTapeRow(0, 100, new(9.25m, 2, 500, PlayerSide.Buy, "first"));
-        var next = new PlayerTapeRow(0, 110, new(9.75m, 3, 500, PlayerSide.Buy, "next"));
-        tape.Read([next, first], 120, .25m, options, market);
+        var first = new PlayerTapeRow(0, 100, new(9.25m, 2, 500, PlayerSide.Buy, "first", BidOrder: "sweep"));
+        var next = new PlayerTapeRow(0, 110, new(9.75m, 3, 500, PlayerSide.Buy, "next", BidOrder: "sweep"));
+        tape.Read([next, first], 120, grid.Bucket, options, market);
         var sweep = tape.Ticks.Single();
         Check(sweep.Low == 9.25m && sweep.High == 9.75m && sweep.Levels == 2 && sweep.From == 100 &&
             PlayerTapeSeries.Width(sweep, 16) == 32, "Only the two observed executed buckets determine the horizontal size.");
         var later = new PlayerTapeRow(0, 200, new(9.75m, 300, 600, PlayerSide.Buy, "later"));
-        tape.Read([later, next, first], 200, .25m, options, market);
+        tape.Read([later, next, first], 200, grid.Bucket, options, market);
         var past = tape.Ticks.Last();
         Check(past == sweep && tape.Ticks.First().Levels == 1 && PlayerTapeSeries.Width(tape.Ticks.First(), 16) == 16 &&
             PlayerTapeSeries.RightEdge(120, (200d - past.From) / PlayerState.TradeWindow, PlayerTapeMotion.Normal) <
             PlayerTapeSeries.RightEdge(120, (120d - sweep.From) / PlayerState.TradeWindow, PlayerTapeMotion.Normal),
             "A large later trade must leave the past footprint unchanged and let time move it left.");
-        tape.Read([later, next, first], 200, .25m, options with { TradeMinimum = 1000 }, market);
-        Check(tape.Ticks.Count == 2 && !tape.Ticks[0].Hidden && tape.Ticks[1].Hidden &&
-            tape.HiddenPrices.SequenceEqual(new[] { next, first }),
-            "The viewing threshold must keep smaller executions as samples of the hidden-price path.");
+        var earlier = first with { At = 10, Print = new(9m, 135, 400, PlayerSide.Buy, "earlier") };
+        tape.Read([later, next, first, earlier], 200, grid.Bucket, options with { TradeMinimum = 1000 }, market);
+        Check(tape.Ticks.Count == 3 && !tape.Ticks[0].Hidden && tape.Ticks[1].Hidden && !tape.Ticks[2].Hidden &&
+            tape.Trace.Select(sample => sample.Row).SequenceEqual(new[] { later, next, first, earlier }) &&
+            tape.Trace.Select(sample => sample.Visible.HasValue).SequenceEqual(new[] { true, false, false, true }),
+            "The trace must start and end at visible bubbles and keep the prices of filtered executions between them.");
+
+        var rekt = new PlayerVolume(spot with
+        {
+            Market = new(Venue.KuCoin, "10000REKTUSDTM", "10000REKT", "USDT", new("contract", 1000))
+        });
+        var small = new PlayerTapeRow(0, 110, new(.000588m, 2, 500, PlayerSide.Buy, "small"));
+        var sameTime = new PlayerTapeRow(0, 120, new(.000588m, 50, 500, PlayerSide.Buy, "independent"));
+        tape.Read([sameTime, small], 120, price => price, options, rekt);
+        Check(tape.Ticks.Count == 2 && Math.Abs(tape.Ticks[1].Dollars - 1.176) < .000001 &&
+            PlayerLadder.WholeDollars(tape.Ticks[1].Amount) == "1" && PlayerLadder.WholeDollars(.49) == "0" &&
+            PlayerLadder.WholeDollars(1234.99) == "1235",
+            "KuCoin contract counts convert to actual USDT, with no merging of unrelated prints at the same timestamp.");
+        tape.Read([small], 120, price => price, options with { TradeMinimum = 1.18m }, rekt);
+        Check(tape.Ticks.Single().Hidden, "Rounding display values must leave the trade threshold exact.");
     }
 
     private static void VerifyLadderPreferences()
@@ -229,12 +268,12 @@ internal static class PlayerChecks
             var updates = events.Where(e => e.Market == 0 && e.Kind == PlayerEventKind.BookDelta).ToArray();
             using var replay = new PlayerReplay(archived.Path);
             var mid = replay.MoveTo(updates[0].At);
-            Check(mid.Books[0].Bids.SequenceEqual(new[] { new PlayerLevel(98, 9) }) &&
-                mid.Books[0].Asks.SequenceEqual(new[] { new PlayerLevel(101, 2) }),
+            Check(mid.Books[0].Bids.SequenceEqual(new[] { new PlayerLevel(98, 9), new PlayerLevel(97, 3) }) &&
+                mid.Books[0].Asks.Select(x => x.Price).SequenceEqual(new[] { 101m, 102m, 103m }),
                 "A moving depth window must restore known levels that entered its price range.");
             var end = replay.MoveTo(archived.Index.Duration);
-            Check(end.Books[0].Bids.SequenceEqual(new[] { new PlayerLevel(100, 6) }) &&
-                end.Books[0].Asks.Select(x => x.Price).SequenceEqual(new[] { 101m, 102m }) &&
+            Check(end.Books[0].Bids.SequenceEqual(new[] { new PlayerLevel(100, 6), new PlayerLevel(98, 9) }) &&
+                end.Books[0].Asks.Select(x => x.Price).SequenceEqual(new[] { 101m, 102m, 103m }) &&
                 end.Books.All(book => book.BookIssue == null), "All depth windows must restore independently on seek.");
             Check(events.Where(e => e.Kind == PlayerEventKind.Prints).SelectMany(e => e.Prints!).Select(t => t.Id)
                 .SequenceEqual(new[] { "enough", "small" }), "The recording filter must use each market's own threshold.");
@@ -274,6 +313,27 @@ internal static class PlayerChecks
             Market = new(Venue.Binance, "BTCUSD_PERP", "BTC", "USD", new("coinm", 100, QuantityUnit.Quote))
         });
         Check(inverse.Dollars(50_000, 3) == 300 && inverse.Coins(50_000, 3) == .006, "Coin-margined volume must use the face value.");
+
+        var position = new PlayerSimulation([spot]);
+        var buy = actions[0] with { Unit = PlayerAmountUnit.Coins };
+        var sell = actions[3] with { Unit = PlayerAmountUnit.Coins };
+        var nextBook = new PlayerBookView([new(109, 20)], [new(110, 20)], null, null);
+        var exitBook = new PlayerBookView([new(114, 20)], [new(115, 20)], null, null);
+        Check(position.Enter(0, 10, buy, 101, 1, book) && position.Enter(0, 20, buy, 110, 1, nextBook),
+            "Simulated market buys can add to a position.");
+        Check(position.View(0, 20, exitBook)?.Position is { Entry: 105.5m, Exit: 114m, Coins: 2, Profit: 17 },
+            "An equal add must move average entry halfway and PnL must use the best bid for a long.");
+        Check(position.Enter(0, 30, sell, 114, .5m, exitBook) &&
+            position.View(0, 30, exitBook)?.Position is { Coins: 1.5, Profit: var profit } && Math.Abs(profit!.Value - 10.5) < .000001,
+            "A partial close must leave the average cost and PnL of the remaining lots.");
+        Check(position.View(0, 15, exitBook)?.Position is { Entry: 101m, Coins: 1 } &&
+            position.View(0, 30, exitBook with { BookIssue = "Gap" })?.Position is { Exit: null, Profit: null },
+            "Rewind must restore the position and a gap must not invent a liquidation price.");
+        Check(position.Enter(0, 40, sell, 114, 2, exitBook) &&
+            position.View(0, 40, exitBook)?.Position is { Side: PlayerSide.Sell, Entry: 114m, Exit: 115m, Coins: .5, Profit: -.5 },
+            "Closing the long and overselling must open a short marked against the best ask.");
+        Check(position.Enter(0, 50, buy, 115, .5m, exitBook) && position.View(0, 50, exitBook)?.Position == null,
+            "The position disappears after a complete close.");
 
         static PlayerEvent Print(long at, decimal price, PlayerSide side, decimal size = 2m) =>
             new(PlayerEventKind.Prints, At: at, Prints: [new(price, size, 1, side)]);
@@ -564,7 +624,7 @@ internal static class PlayerChecks
             var ask = Enumerable.Range(0, plot.VisibleRows).Select(i => new Point(plot.ActualWidth - 8, top + (i + .5) * PlayerLadderPlot.RowHeight))
                 .First(point => plot.LevelAt(point) is { Side: BookSide.Ask, Volume.Levels: > 0 });
             Check(!ladders[0].TrySimulateAt(new(10, ask.Y), MouseButton.Left) &&
-                ladders[0].TrySimulateAt(ask, MouseButton.Left) && plot.Mark?.Text.StartsWith("Лонг") == true,
+                ladders[0].TrySimulateAt(ask, MouseButton.Left) && plot.Mark?.Position?.Side == PlayerSide.Buy && plot.ToolTip == null,
                 "The ordinary ladder hit test must route only a price-column click to the simulated market entry.");
             Capture("simulation.png");
             Check(ladders[0].TrySimulateAt(ask, MouseButton.Right) && plot.Mark is { Pending: true, Side: PlayerSide.Sell },
@@ -600,7 +660,8 @@ internal static class PlayerChecks
             try
             {
                 dialog.UpdateLayout();
-                var price = Children<TextBox>(settingsPanel).Single(input => AutomationProperties.GetName(input) == "Базовый шаг цены");
+                var price = Children<TextBox>(settingsPanel).Single(input =>
+                    AutomationProperties.GetName(input) == "Шаг цены для старых записей");
                 Check(price.IsVisible && Children<Button>(settingsPanel).Any(button => AutomationProperties.GetName(button) == "Плеер"),
                     "The app's Player settings page must contain the common defaults.");
                 price.Text = "0,01";
@@ -657,10 +718,12 @@ internal static class PlayerChecks
                     hits.Single(hit => hit.Lower == 8.50m).Volume.Levels == 0 &&
                     hits.Single(hit => hit.Lower == 7.00m).Volume.Levels == 1,
                     "The visible ribbon must keep blank prices and add the real sizes in each bucket.");
-                var hiddenTrades = Enumerable.Range(1, 10).Reverse().Select(i => new PlayerTapeRow(0, i * 500_000L,
-                    new(8.75m + (i % 5) * .25m, 5, i, i % 2 == 0 ? PlayerSide.Buy : PlayerSide.Sell, i.ToString()))).ToArray();
-                plot.ShowTrades(hiddenTrades, 5_000_000);
+                var mixedTrades = Enumerable.Range(1, 10).Reverse().Select(i => new PlayerTapeRow(0, i * 500_000L,
+                    new(8.75m + (i % 5) * .25m, i is 2 or 9 ? 500 : 5, i,
+                        i % 2 == 0 ? PlayerSide.Buy : PlayerSide.Sell, i.ToString()))).ToArray();
+                plot.ShowTrades(mixedTrades, 5_000_000);
                 await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+                Check(plot.VisiblePrintCount == 2, "The continuous tape must also include the visible bubbles.");
                 var bitmap = CaptureElement(plot, "continuous-tape.png");
                 int stride = bitmap.PixelWidth * 4;
                 var pixels = new byte[bitmap.PixelHeight * stride];

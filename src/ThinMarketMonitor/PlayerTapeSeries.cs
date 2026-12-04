@@ -3,18 +3,20 @@ namespace ThinMarketMonitor;
 internal sealed class PlayerTapeSeries
 {
     private readonly List<Tick> ticks = new(32);
-    private readonly List<PlayerTapeRow> hiddenPrices = new(32);
+    private readonly List<TracePoint> trace = new(32);
     private readonly List<PlayerTapeRow> members = new(8);
     public IReadOnlyList<Tick> Ticks => ticks;
-    public IReadOnlyList<PlayerTapeRow> HiddenPrices => hiddenPrices;
+    public IReadOnlyList<TracePoint> Trace => trace;
 
     internal readonly record struct Tick(PlayerTapeRow Row, long From, decimal Low, decimal High, decimal OlderBucket,
         double Amount, double Dollars, int Count, int Levels, bool Hidden = false);
+    internal readonly record struct TracePoint(PlayerTapeRow Row, Tick? Visible);
 
-    public void Read(IEnumerable<PlayerTapeRow> trades, long at, decimal step, PlayerLadderSettings options, PlayerVolume volume)
+    public void Read(IEnumerable<PlayerTapeRow> trades, long at, Func<decimal, decimal> bucketOf, PlayerLadderSettings options,
+        PlayerVolume volume, Func<long, long, bool>? crossesGap = null)
     {
         ticks.Clear();
-        hiddenPrices.Clear();
+        trace.Clear();
         members.Clear();
         long stack = options.StackMilliseconds * 1000L;
         var unit = options.TapeUnit == PlayerAmountUnit.Dollars && !volume.CanShowDollars ? PlayerAmountUnit.Coins : options.TapeUnit;
@@ -28,8 +30,8 @@ internal sealed class PlayerTapeSeries
             var print = row.Print;
             double size = volume.Amount(print.Price, print.Size, unit);
             double dollars = volume.Dollars(print.Price, print.Size);
-            decimal bucket = step > 0 ? print.Price - print.Price % step : print.Price;
-            if (current is { } prior && CanJoin(prior, row, bucket, stack))
+            decimal bucket = bucketOf(print.Price);
+            if (current is { } prior && CanJoin(prior, row, bucket, stack) && crossesGap?.Invoke(row.At, prior.From) != true)
             {
                 current = prior with
                 {
@@ -51,7 +53,10 @@ internal sealed class PlayerTapeSeries
         {
             bool hidden = thresholdAvailable && tick.Amount < (double)options.TradeMinimum;
             if (!hidden || options.MarkHiddenTrades) ticks.Add(tick with { Hidden = hidden });
-            if (hidden && options.MarkHiddenTrades) hiddenPrices.AddRange(members);
+            if (!options.MarkHiddenTrades) return;
+            if (hidden)
+                foreach (var member in members) trace.Add(new(member, null));
+            else trace.Add(new(tick.Row, tick));
         }
     }
 
@@ -64,8 +69,8 @@ internal sealed class PlayerTapeSeries
         string? aggressor = print.Side == PlayerSide.Buy ? print.BidOrder : print.AskOrder;
         string? previousAggressor = print.Side == PlayerSide.Buy ? previous.BidOrder : previous.AskOrder;
         if (aggressor != null || previousAggressor != null) return aggressor != null && aggressor == previousAggressor;
-        return print.ExchangeTime > 0 && print.ExchangeTime == previous.ExchangeTime ||
-            stack > 0 && recent.Row.At / stack == older.At / stack;
+        // A shared timestamp alone is not evidence that separate executions belong to the same order.
+        return stack > 0 && recent.Row.At / stack == older.At / stack;
     }
 
     public static double RightEdge(double lane, double age, PlayerTapeMotion motion) =>

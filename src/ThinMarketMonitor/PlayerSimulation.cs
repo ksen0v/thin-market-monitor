@@ -12,7 +12,9 @@ internal readonly record struct PlayerSimAction(PlayerSide Side, bool AtMarket, 
 }
 
 internal readonly record struct PlayerSimFill(long At, decimal Price, double Amount, double Coins);
-internal sealed record PlayerSimMark(string Text, string Detail, PlayerSide Side, decimal? Price, bool Pending);
+internal sealed record PlayerSimPosition(PlayerSide Side, decimal Entry, decimal? Exit, double Coins, double? Dollars,
+    double? Profit, string ProfitUnit);
+internal sealed record PlayerSimMark(string Text, PlayerSide Side, decimal? Price, bool Pending, PlayerSimPosition? Position);
 
 internal sealed class PlayerSimOrder(long at, PlayerSimAction action, decimal price, decimal amount)
 {
@@ -109,13 +111,13 @@ internal sealed class PlayerSimulation(PlayerMarket[] markets)
 
     public void Cancel(int market, long time)
     {
-        var order = Find(market, time);
-        if (order is { Action.AtMarket: false } && IsPending(order, time)) order.Cancel(time);
+        FindPending(market, time)?.Cancel(time);
     }
 
-    public PlayerSimMark? View(int market, long time)
+    public PlayerSimMark? View(int market, long time, PlayerBookView? book = null)
     {
-        if (Find(market, time) is not { } order) return null;
+        var order = FindPending(market, time) ?? Find(market, time);
+        if (order == null) return null;
         var fills = order.Fills.Where(fill => fill.At <= time).ToArray();
         double done = fills.Sum(fill => fill.Amount), coins = fills.Sum(fill => fill.Coins);
         bool cancelled = order.CancelledAt <= time;
@@ -128,9 +130,65 @@ internal sealed class PlayerSimulation(PlayerMarket[] markets)
         decimal? marker = order.Action.AtMarket ? average : order.Price;
         string state = cancelled ? "отменён" : complete ? "исполнен" : done > 0 ? "частично" : "ожидает";
         string text = order.Action.AtMarket ? $"{direction} · {size}" : $"{limit} · {state}";
-        string detail = $"Симуляция · {PlayerPanel.ElapsedLabel(order.At)}\n{size}\n" +
-            (average is { } px ? $"Средняя цена {PlayerLadder.Number(px)}" : $"Цена заявки {PlayerLadder.Number(order.Price)}");
-        return new(text, detail, order.Action.Side, cancelled ? null : marker, !order.Action.AtMarket && !cancelled && !complete);
+        return new(text, order.Action.Side, cancelled ? null : marker, !order.Action.AtMarket && !cancelled && !complete,
+            Position(orders[market], volumes[market], time, book));
+    }
+
+    private static PlayerSimPosition? Position(List<PlayerSimOrder> orders, PlayerVolume volume, long time, PlayerBookView? book)
+    {
+        var executions = orders.Where(order => order.At <= time)
+            .SelectMany(order => order.Fills.Where(fill => fill.At <= time).Select(fill => (order.Action.Side, Fill: fill)))
+            .OrderBy(execution => execution.Fill.At);
+        var lots = new LinkedList<(decimal Price, double Size)>();
+        PlayerSide direction = PlayerSide.Unknown;
+        foreach (var (side, fill) in executions)
+        {
+            double size = volume.PositionSize(fill.Price, fill.Coins);
+            while (direction != side && size > 0 && lots.First is { } oldest)
+            {
+                var (price, openSize) = oldest.Value;
+                double tolerance = Math.Max(size, openSize) * 1e-12;
+                if (size + tolerance >= openSize)
+                {
+                    size = size - openSize <= tolerance ? 0 : size - openSize;
+                    lots.RemoveFirst();
+                }
+                else
+                {
+                    oldest.Value = (price, openSize - size);
+                    size = 0;
+                }
+            }
+            if (size > 0)
+            {
+                direction = side;
+                lots.AddLast((fill.Price, size));
+            }
+        }
+        if (lots.Count == 0) return null;
+
+        double remaining = lots.Sum(lot => lot.Size);
+        decimal average = lots.Count == 1 ? lots.First!.Value.Price :
+            volume.AverageEntry(remaining, lots.Sum(lot => volume.EntryCost(lot.Price, lot.Size)));
+        decimal? exit = book is { BookIssue: null } ? direction switch
+        {
+            PlayerSide.Buy when book.Bids.Length > 0 => book.Bids[0].Price,
+            PlayerSide.Sell when book.Asks.Length > 0 => book.Asks[0].Price,
+            _ => null
+        } : null;
+        return volume.MarkPosition(direction, remaining, average, exit);
+    }
+
+    private PlayerSimOrder? FindPending(int market, long time)
+    {
+        PlayerSimOrder? newest = null;
+        for (int i = orders[market].Count - 1; i >= 0; i--)
+        {
+            var order = orders[market][i];
+            if (!order.Action.AtMarket && order.At <= time && (newest == null || order.At > newest.At) && IsPending(order, time))
+                newest = order;
+        }
+        return newest;
     }
 
     private PlayerSimOrder? Find(int market, long time)

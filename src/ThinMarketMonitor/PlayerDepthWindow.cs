@@ -64,16 +64,11 @@ internal sealed class PlayerDepthWindow(PlayerMarket source, decimal percent)
 
     private (Band? Bids, Band? Asks) Bands(decimal? bid, decimal? ask)
     {
-        if (bid == null && ask == null) return (null, null);
-        decimal mid = bid is { } b && ask is { } a ? b + (a - b) / 2m : (bid ?? ask!.Value);
         decimal fraction = percent / 100m;
-        decimal radius = mid > 1m && fraction > decimal.MaxValue / mid ? decimal.MaxValue : mid * fraction;
-        decimal lower = Math.Max(0, mid - radius);
-        decimal upper = radius > decimal.MaxValue - mid ? decimal.MaxValue : mid + radius;
-        // Keep the best price on each side so a spread wider than the band remains visible.
-        return (Around(bid), Around(ask));
-
-        Band? Around(decimal? best) => best is { } price ? new(Math.Min(lower, price), Math.Max(upper, price)) : null;
+        Band? bids = bid is { } b ? new(b - b * Math.Min(1, fraction), b) : null;
+        Band? asks = ask is { } a ? new(a, a + Math.Min(a * Math.Min(fraction, decimal.MaxValue / Math.Max(1, a)),
+            decimal.MaxValue - a)) : null;
+        return (bids, asks);
     }
 
     private static IEnumerable<PlayerLevel> Levels(PlayerBook book, BookSide side, Band? band) =>
