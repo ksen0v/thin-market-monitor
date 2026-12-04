@@ -39,6 +39,8 @@
             <Grid Margin="10,5,10,10">
                 <ContentControl x:Name="DensityHost" Visibility="Collapsed"
                                 HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch"/>
+                <ContentControl x:Name="PlayerHost" Visibility="Collapsed"
+                                HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch"/>
                 <DockPanel x:Name="GridSpace">
                     <ScrollViewer x:Name="ChartScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
                                   SizeChanged="ResizeChartGrid" Background="{StaticResource Outline}" Padding="1,1,0,0">
@@ -109,6 +111,8 @@
                                 AutomationProperties.Name="Обзор" Click="ChangeWorkspace" Margin="3,0"/>
                         <Button x:Name="DensityButton" Style="{StaticResource WorkspaceNavigationButton}" ToolTip="Плотности"
                                 AutomationProperties.Name="Плотности" Click="ChangeWorkspace" Margin="0,0,3,0"/>
+                        <Button x:Name="PlayerButton" Style="{StaticResource WorkspaceNavigationButton}" ToolTip="Плеер рынка"
+                                AutomationProperties.Name="Плеер рынка" Click="ChangeWorkspace" Margin="0,0,3,0"/>
                         <Button x:Name="SettingsButton" Style="{StaticResource WorkspaceNavigationButton}" ToolTip="Настройки"
                                 AutomationProperties.Name="Настройки" Click="OpenSettings"/>
                     </StackPanel>

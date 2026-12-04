@@ -567,7 +567,7 @@ internal static class MexcTrades
         foreach (var trade in trades.OrderBy(t => t.Time)) publish(trade);
     }
 
-    private ref struct WireReader(ReadOnlySpan<byte> input)
+    internal ref struct WireReader(ReadOnlySpan<byte> input)
     {
         private ReadOnlySpan<byte> remaining = input;
 

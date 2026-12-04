@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.ComponentModel;
 using System.IO;
 using System.Net.Http;
 using System.Net.NetworkInformation;
@@ -54,6 +55,8 @@ public partial class MainWindow : Window, IDisposable
     private int connectionFailures;
     private long networkChanged;
     private bool watchingNetwork;
+    private PlayerPanel? playerPanel;
+    private bool playerWorkspace, closingAfterRecording;
 
     public MainWindow() : this(startMonitoring: true) { }
 
@@ -90,7 +93,7 @@ public partial class MainWindow : Window, IDisposable
         foreach (var (button, icon, accessKey) in new[]
         {
             (SignalsButton, "signals-nav", "С"), (OverviewButton, "overview-nav", "О"),
-            (DensityButton, "density-nav", "П"), (SettingsButton, "settings-nav", "Н")
+            (DensityButton, "density-nav", "П"), (PlayerButton, "player-nav", "В"), (SettingsButton, "settings-nav", "Н")
         })
         {
             button.Content = Terminal.Icon(icon, 22);
@@ -176,7 +179,7 @@ public partial class MainWindow : Window, IDisposable
         {
             if (WindowState == WindowState.Minimized) CancelChartGestures();
         };
-        Closing += (_, e) => { if (settingsPanel?.Installing == true) e.Cancel = true; };
+        Closing += FinishBeforeClosing;
         Closed += (_, _) => Dispose();
     }
 
@@ -191,6 +194,7 @@ public partial class MainWindow : Window, IDisposable
             e.Handled = true;
             return;
         }
+        if (playerWorkspace) return;
         var underMouse = overviewChart.IsVisible && overviewChart.IsMouseOver ? overviewChart
             : cells.FirstOrDefault(c => c.IsMouseOver && c.IsVisible);
         var drawing = fullscreenCell ?? underMouse ?? (activeCell?.IsVisible == true ? activeCell : null);
@@ -341,9 +345,28 @@ public partial class MainWindow : Window, IDisposable
     {
         if (settingsPanel?.Installing == true) return;
         if (DialogHost.Content != null) CloseDialog();
+        if (ReferenceEquals(sender, PlayerButton))
+        {
+            if (playerWorkspace) return;
+            colibri.CancelPending();
+            CancelChartGestures();
+            activeCell = null;
+            playerWorkspace = true;
+            if (playerPanel == null)
+            {
+                playerPanel = new(PlayerLibrary.Local, new PlayerStreams(api).Record);
+                playerPanel.RecordingChanged += UpdatePlayerNavigation;
+                PlayerHost.Content = playerPanel;
+            }
+            playerPanel.SetCatalogs(catalogs);
+            RefreshOverview();
+            if (CatalogsToRetry().Length > 0) nextRetry = DateTimeOffset.MinValue;
+            return;
+        }
         bool densities = ReferenceEquals(sender, DensityButton);
         bool overview = ReferenceEquals(sender, OverviewButton);
-        if (settings.DensityWorkspace == densities && (densities || settings.Overview == overview)) return;
+        if (!playerWorkspace && settings.DensityWorkspace == densities && (densities || settings.Overview == overview)) return;
+        playerWorkspace = false;
         colibri.CancelPending();
         settings.DensityWorkspace = densities;
         if (!densities) settings.Overview = overview;
@@ -363,11 +386,12 @@ public partial class MainWindow : Window, IDisposable
 
     private void RefreshOverview()
     {
-        bool density = settings.DensityWorkspace;
-        bool overview = !density && settings.Overview;
-        GridSpace.Visibility = density || overview ? Visibility.Collapsed : Visibility.Visible;
+        bool density = !playerWorkspace && settings.DensityWorkspace;
+        bool overview = !playerWorkspace && !density && settings.Overview;
+        GridSpace.Visibility = playerWorkspace || density || overview ? Visibility.Collapsed : Visibility.Visible;
         OverviewSpace.Visibility = overview ? Visibility.Visible : Visibility.Collapsed;
         DensityHost.Visibility = density ? Visibility.Visible : Visibility.Collapsed;
+        PlayerHost.Visibility = playerWorkspace ? Visibility.Visible : Visibility.Collapsed;
         GridSwitch.Visibility = SignalListingsButton.Visibility = GridSpace.Visibility;
         RefreshPriceAlertButtons();
         UpdateNavigation();
@@ -448,6 +472,7 @@ public partial class MainWindow : Window, IDisposable
         int original = settings.Grid;
         bool overview = settings.Overview;
         bool density = settings.DensityWorkspace;
+        bool player = playerWorkspace;
         double originalHeight = Height;
         try
         {
@@ -505,6 +530,15 @@ public partial class MainWindow : Window, IDisposable
             if (DialogHost.Content is not SettingsPanel)
                 throw new InvalidOperationException("The density settings did not open.");
             CloseDialog();
+            ChangeWorkspace(PlayerButton, new RoutedEventArgs());
+            UpdateLayout();
+            if (!PlayerHost.IsVisible || playerPanel?.ActualHeight <= 0 || DensityHost.IsVisible ||
+                OverviewSpace.IsVisible || GridSpace.IsVisible)
+                throw new InvalidOperationException("The market player workspace did not open.");
+            ChangeWorkspace(SignalsButton, new RoutedEventArgs());
+            UpdateLayout();
+            if (!GridSpace.IsVisible || PlayerHost.IsVisible)
+                throw new InvalidOperationException("The market player did not return to signals.");
         }
         finally
         {
@@ -512,6 +546,7 @@ public partial class MainWindow : Window, IDisposable
             settings.Grid = original;
             settings.Overview = overview;
             settings.DensityWorkspace = density;
+            playerWorkspace = player;
             RebuildGrid();
             RefreshOverview();
         }
@@ -530,6 +565,7 @@ public partial class MainWindow : Window, IDisposable
                 if (!stop.IsCancellationRequested)
                 {
                     catalogs[v] = catalog;
+                    if (playerWorkspace) playerPanel?.SetCatalogs(catalogs);
                     if (settings.PriceAlerts.Any(alert => alert.Source == v)) RefreshPriceAlertMarkets();
                     if (settings.Densities.NeedsCatalog(v)) densityMonitor.Configure(settings.Densities, catalogs);
                     listingRulesPanel?.RefreshCatalogStatus();
@@ -556,7 +592,7 @@ public partial class MainWindow : Window, IDisposable
     {
         bool defaultSpot = !MarketSource.All.Any(source => settings.Rule(source) == ListingRule.Require);
         return catalogs.Where(entry => entry.Value.ConnectionFailed).Select(entry => entry.Key).Where(source =>
-            settings.Densities.NeedsCatalog(source) || settings.PriceAlerts.Any(alert => alert.Active && alert.Source == source) ||
+            playerWorkspace || settings.Densities.NeedsCatalog(source) || settings.PriceAlerts.Any(alert => alert.Active && alert.Source == source) ||
             settings.Rule(source) != ListingRule.Ignore || defaultSpot && source.Segment == Segment.Spot ||
             settings.Overview && settings.OverviewSourceRule(source) != ListingRule.Ignore).ToArray();
     }
@@ -865,16 +901,37 @@ public partial class MainWindow : Window, IDisposable
 
     private void UpdateNavigation()
     {
-        var selected = settingsPanel != null ? SettingsButton : settings.DensityWorkspace ? DensityButton :
+        var selected = settingsPanel != null ? SettingsButton : playerWorkspace ? PlayerButton : settings.DensityWorkspace ? DensityButton :
             settings.Overview ? OverviewButton : SignalsButton;
-        foreach (var button in new[] { SignalsButton, OverviewButton, DensityButton, SettingsButton })
+        foreach (var button in new[] { SignalsButton, OverviewButton, DensityButton, PlayerButton, SettingsButton })
         {
             bool active = ReferenceEquals(button, selected);
             button.Background = active ? Terminal.Brush("AccentSurface") : System.Windows.Media.Brushes.Transparent;
-            button.Foreground = Terminal.Brush(active ? "Accent" : "Text");
+            button.Foreground = Terminal.Brush(ReferenceEquals(button, PlayerButton) && playerPanel?.IsRecording == true
+                ? "Falling" : active ? "Accent" : "Text");
             button.BorderBrush = active ? Terminal.Brush("Accent") : System.Windows.Media.Brushes.Transparent;
             System.Windows.Automation.AutomationProperties.SetItemStatus(button, active ? "Активный раздел" : "");
         }
+    }
+
+    private void UpdatePlayerNavigation(bool recording)
+    {
+        PlayerButton.ToolTip = recording ? "Плеер рынка • идёт запись" : "Плеер рынка";
+        System.Windows.Automation.AutomationProperties.SetName(PlayerButton, (string)PlayerButton.ToolTip);
+        UpdateNavigation();
+    }
+
+    private async void FinishBeforeClosing(object? sender, CancelEventArgs e)
+    {
+        if (settingsPanel?.Installing == true) { e.Cancel = true; return; }
+        if (playerPanel?.IsRecording != true) return;
+        e.Cancel = true;
+        if (closingAfterRecording) return;
+        closingAfterRecording = true;
+        await playerPanel.StopRecording();
+        closingAfterRecording = false;
+        // A dispatcher callback lets the original Closing event finish even for a completed write.
+        await Dispatcher.InvokeAsync(() => { if (!stop.IsCancellationRequested) Close(); }, DispatcherPriority.Background);
     }
 
     private void Save()
@@ -916,11 +973,13 @@ public partial class MainWindow : Window, IDisposable
         AccessKeyManager.Unregister("С", SignalsButton);
         AccessKeyManager.Unregister("О", OverviewButton);
         AccessKeyManager.Unregister("П", DensityButton);
+        AccessKeyManager.Unregister("В", PlayerButton);
         AccessKeyManager.Unregister("Н", SettingsButton);
         if (watchingNetwork) NetworkChange.NetworkAddressChanged -= NetworkAddressChanged;
         colibri.Dispose();
         notifications.Dispose();
         densityMonitor.Dispose();
+        playerPanel?.Dispose();
         neuralVoice.Dispose();
         timer.Stop();
         settingsPanel?.Dispose();

@@ -266,8 +266,28 @@ internal static class ExtendedStreams
     public static async Task<JsonDocument> Read(ClientWebSocket socket, byte[] buffer, MemoryStream message, bool gzip, CancellationToken ct,
         TimeSpan? idle = null)
     {
+        var type = await ReadMessage(socket, buffer, message, ct, idle ?? TimeSpan.FromSeconds(70));
+        if (gzip && type == WebSocketMessageType.Binary)
+        {
+            message.Position = 0;
+            using var unzip = new GZipStream(message, CompressionMode.Decompress, leaveOpen: true);
+            using var plain = new MemoryStream();
+            int size;
+            while ((size = unzip.Read(buffer)) != 0)
+            {
+                if (plain.Length + size > 2_000_000) throw new IOException("Слишком большое сообщение HTX");
+                plain.Write(buffer, 0, size);
+            }
+            return JsonDocument.Parse(plain.ToArray());
+        }
+        return JsonDocument.Parse(message.GetBuffer().AsMemory(0, (int)message.Length));
+    }
+
+    internal static async Task<WebSocketMessageType> ReadMessage(ClientWebSocket socket, byte[] buffer, MemoryStream message,
+        CancellationToken ct, TimeSpan idle)
+    {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        timeout.CancelAfter(idle ?? TimeSpan.FromSeconds(70));
+        timeout.CancelAfter(idle);
         message.SetLength(0);
         while (true)
         {
@@ -275,21 +295,7 @@ internal static class ExtendedStreams
             if (frame.MessageType == WebSocketMessageType.Close) throw new IOException("Биржа закрыла поток");
             if (message.Length + frame.Count > 2_000_000) throw new IOException("Слишком большое сообщение");
             message.Write(buffer, 0, frame.Count);
-            if (!frame.EndOfMessage) continue;
-            if (gzip && frame.MessageType == WebSocketMessageType.Binary)
-            {
-                message.Position = 0;
-                using var unzip = new GZipStream(message, CompressionMode.Decompress, leaveOpen: true);
-                using var plain = new MemoryStream();
-                int size;
-                while ((size = unzip.Read(buffer)) != 0)
-                {
-                    if (plain.Length + size > 2_000_000) throw new IOException("Слишком большое сообщение HTX");
-                    plain.Write(buffer, 0, size);
-                }
-                return JsonDocument.Parse(plain.ToArray());
-            }
-            return JsonDocument.Parse(message.GetBuffer().AsMemory(0, (int)message.Length));
+            if (frame.EndOfMessage) return frame.MessageType;
         }
     }
 }

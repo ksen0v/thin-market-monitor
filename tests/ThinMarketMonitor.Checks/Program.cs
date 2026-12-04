@@ -9,6 +9,11 @@ if (args is ["--volume-live"]) return await VolumeGrowthChecks.Live();
 if (args is ["--new-venues"]) return await ExtendedVenueChecks.Live();
 if (args is ["--indicators-live"]) return await ChartFeatureChecks.Live();
 if (args is ["--density-live"]) return await DensityChecks.Live();
+if (args is ["--player-live", var playerDirectory]) return await PlayerChecks.Live(playerDirectory);
+if (args is ["--player-live", var restrictedPlayerDirectory, var playerVenues])
+    return await PlayerChecks.Live(restrictedPlayerDirectory, playerVenues);
+if (args is ["--player-ui", var playerImages]) { await PlayerChecks.Ui(playerImages); return 0; }
+if (args is ["--player"]) { await PlayerChecks.Run(); return 0; }
 
 if (args is ["--segments"])
 {
@@ -377,6 +382,7 @@ ChartFeatureChecks.Run();
 await OpenInterestChecks.Run();
 await SpreadChecks.Run();
 await DensityChecks.Run();
+await PlayerChecks.Run();
 await ColibriChecks.Run();
 Console.WriteLine("Listings, volume conditions, chart placement, migration, price and volume windows, eight trade adapters and update metadata passed.");
 return 0;
