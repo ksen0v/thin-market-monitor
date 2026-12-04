@@ -5,6 +5,7 @@ using System.Text.Json;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Threading;
@@ -16,7 +17,6 @@ internal sealed partial class PlayerPanel : UserControl, IDisposable
     private sealed record Coin(string Key, string Label, Market[] Markets);
     private sealed record RecordingRow(PlayerLibraryEntry Entry, string Title, string Description);
     private sealed record GapRow(string Label, long? At);
-    private sealed record TapeRow(string Time, string Market, string Price, string Size, Brush Tone, string Detail);
     private sealed record Rate(double Value)
     {
         public override string ToString() => $"{Value:0.##}×";
@@ -24,14 +24,23 @@ internal sealed partial class PlayerPanel : UserControl, IDisposable
 
     private readonly PlayerLibrary library;
     private readonly PlayerFeedRunner runFeed;
+    private readonly Settings settings;
+    private readonly Action? saveSettings;
     private readonly DispatcherTimer timer = new(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(85) };
     private readonly Stopwatch playClock = new();
     private readonly Dictionary<MarketSource, Catalog> availableCatalogs = [];
     private readonly HashSet<string> selection = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, string> recordingMinimums = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, string> selectedMinimumKeys = new(StringComparer.Ordinal);
+    private readonly Queue<Action> queuedSimulation = new();
     private Coin[] coins = [];
     private PlayerLadder[] ladders = [];
     private TextBlock[] captureStatus = [];
-    private PlayerTapeRow[] lastTape = [];
+    private PlayerFrame? lastFrame;
+    private ILookup<int, PlayerTapeRow>? lastTrades;
+    private PlayerSimulation? simulation;
+    private PlayerSimMark?[] simulationMarks = [];
+    private MenuItem[] marketItems = [];
     private Coin? selectedCoin;
     private PlayerRecorder? recorder;
     private Task? finishing;
@@ -41,11 +50,14 @@ internal sealed partial class PlayerPanel : UserControl, IDisposable
     private long? pendingSeek;
     private double rate = 1;
 
-    public PlayerPanel(PlayerLibrary library, PlayerFeedRunner runFeed)
+    public PlayerPanel(PlayerLibrary library, PlayerFeedRunner runFeed, Settings? settings = null, Action? saveSettings = null)
     {
         this.library = library;
         this.runFeed = runFeed;
+        this.settings = settings ?? new();
+        this.saveSettings = saveSettings;
         InitializeComponent();
+        DepthInput.Text = AmountLabel(this.settings.PlayerDepthPercent);
         Speed.ItemsSource = new[] { .25, .5, 1, 2, 4, 8, 16, 32 }.Select(speed => new Rate(speed)).ToArray();
         Speed.SelectedIndex = 2;
         timer.Tick += Tick;
@@ -63,15 +75,28 @@ internal sealed partial class PlayerPanel : UserControl, IDisposable
 
     public void SetCatalogs(IReadOnlyDictionary<MarketSource, Catalog> catalogs)
     {
-        bool updated = false;
+        bool updated = false, lookupChanged = false;
         foreach (var (market, catalog) in catalogs)
-            if (catalog.Error == null && !ReferenceEquals(availableCatalogs.GetValueOrDefault(market), catalog))
+        {
+            if (catalog.Error == null)
             {
-                availableCatalogs[market] = catalog;
-                updated = true;
+                if (!ReferenceEquals(availableCatalogs.GetValueOrDefault(market), catalog))
+                {
+                    availableCatalogs[market] = catalog;
+                    updated = true;
+                }
+                lookupChanged |= bitMartUnavailable.Remove(market);
             }
-        if (!updated) return;
-        coins = availableCatalogs.Values.SelectMany(catalog => catalog.Markets)
+            else if (market.Venue == Venue.BitMart && !availableCatalogs.ContainsKey(market))
+                lookupChanged |= bitMartUnavailable.Add(market);
+        }
+        if (updated || lookupChanged) RebuildCoins();
+    }
+
+    private void RebuildCoins()
+    {
+        coins = availableCatalogs.Values.SelectMany(catalog => catalog.Markets).Concat(bitMartLookup
+            .Where(pair => bitMartUnavailable.Contains(pair.Key.Source)).SelectMany(pair => pair.Value.Markets))
             .GroupBy(market => market.ListingAsset, StringComparer.Ordinal)
             .Select(group => new Coin(group.Key, group.First().Base,
                 group.OrderBy(m => m.Venue.Label()).ThenBy(m => m.Source.Segment).ThenBy(m => m.Ticker).ToArray()))
@@ -96,6 +121,7 @@ internal sealed partial class PlayerPanel : UserControl, IDisposable
         AssetSummary.Text = coins.Length == 0 ? "Ожидание каталогов бирж" : matches.Length == 0 ? "Монеты не найдены" :
             $"Монет {matches.Length:N0}";
         SelectCoin(AssetList.SelectedItem as Coin);
+        RefreshBitMartLookup();
     }
 
     private void SearchChanged(object sender, TextChangedEventArgs e)
@@ -105,7 +131,9 @@ internal sealed partial class PlayerPanel : UserControl, IDisposable
 
     private void AssetChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (!loadingAssets) SelectCoin(AssetList.SelectedItem as Coin);
+        if (loadingAssets) return;
+        SelectCoin(AssetList.SelectedItem as Coin);
+        RefreshBitMartLookup();
     }
 
     private void SelectCoin(Coin? coin)
@@ -114,6 +142,7 @@ internal sealed partial class PlayerPanel : UserControl, IDisposable
         if (selectedCoin?.Key != coin?.Key) selection.Clear();
         selectedCoin = coin;
         MarketChoices.Children.Clear();
+        selectedMinimumKeys.Clear();
         MarketEmpty.Text = coin == null ? "Выберите монету из списка" : "";
         if (coin == null) { UpdateSelection(); return; }
         selection.IntersectWith(coin.Markets.Select(market => market.Key));
@@ -133,14 +162,28 @@ internal sealed partial class PlayerPanel : UserControl, IDisposable
                         $"{market.Label}\n{support.Detail}\n{support.Prints}" };
                 AutomationProperties.SetName(option, market.Label);
                 ToolTipService.SetShowOnDisabled(option, true);
-                option.Checked += (_, _) =>
-                {
-                    if (selection.Count >= PlayerRecorder.MaxMarkets) option.IsChecked = false;
-                    else selection.Add(market.Key);
-                    UpdateSelection();
-                };
-                option.Unchecked += (_, _) => { selection.Remove(market.Key); UpdateSelection(); };
                 group.Children.Add(option);
+                if (support != null)
+                {
+                    var volume = new PlayerVolume(support);
+                    string preference = volume.RecordingPreference;
+                    selectedMinimumKeys[market.Key] = preference;
+                    var minimum = new TextBox { Width = 62, FontSize = 10, MinHeight = 24, Margin = new(6, 0, 0, 0),
+                        Text = RecordingMinimumText(preference),
+                        IsEnabled = option.IsChecked == true,
+                        ToolTip = "Минимальный объём одной сделки в записи. 0 — сохранять все сделки." };
+                    AutomationProperties.SetName(minimum, $"Минимум сделки при записи {market.Label}");
+                    var row = new DockPanel { Margin = new(17, 0, 0, 5) };
+                    DockPanel.SetDock(minimum, Dock.Right);
+                    row.Children.Add(minimum);
+                    row.Children.Add(new TextBlock { Text = $"Мин. принт, {volume.FilterUnit}", FontSize = 10,
+                        Foreground = Terminal.Brush("Muted"), VerticalAlignment = VerticalAlignment.Center,
+                        TextTrimming = TextTrimming.CharacterEllipsis });
+                    group.Children.Add(row);
+                    minimum.TextChanged += (_, _) => { recordingMinimums[preference] = minimum.Text; UpdateSelection(); };
+                    option.Checked += (_, _) => { selection.Add(market.Key); minimum.IsEnabled = true; UpdateSelection(); };
+                    option.Unchecked += (_, _) => { selection.Remove(market.Key); minimum.IsEnabled = false; UpdateSelection(); };
+                }
             }
             MarketChoices.Children.Add(Card(group, 191));
         }
@@ -149,11 +192,34 @@ internal sealed partial class PlayerPanel : UserControl, IDisposable
 
     private void UpdateSelection()
     {
-        if (SelectedCount == null) return;
-        SelectedCount.Text = $"Выбрано {selection.Count} / {PlayerRecorder.MaxMarkets}";
-        SelectionHint.Text = selection.Count == 0 ? "Выберите рынки для записи" :
-            selection.Count == PlayerRecorder.MaxMarkets ? "Достигнут лимит рынков на запись" : "Стакан и публичные сделки";
-        StartRecordingButton.IsEnabled = recorder == null && selection.Count > 0;
+        if (StartRecordingButton == null || DepthInput == null || SelectionHint == null) return;
+        SelectedCount.Text = $"Выбрано {selection.Count}";
+        string? error = !TryDepth(out _) ? "Введите глубину больше 0%." :
+            selection.Any(key => !TryRecordingMinimum(key, out _)) ? "Введите минимальный объём сделки от нуля." : null;
+        SelectionHint.Text = error ?? "";
+        SelectionHint.Visibility = error == null ? Visibility.Collapsed : Visibility.Visible;
+        StartRecordingButton.IsEnabled = recorder == null && selection.Count > 0 && error == null;
+    }
+
+    internal static bool TryAmount(string input, out decimal value) => decimal.TryParse(
+        input.Trim().Replace(" ", "").Replace("\u00a0", "").Replace("\u202f", "").Replace(',', '.'),
+        NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out value);
+
+    private bool TryDepth(out decimal value) => TryAmount(DepthInput.Text, out value) && value > 0;
+
+    private bool TryRecordingMinimum(string key, out decimal value) =>
+        TryAmount(RecordingMinimumText(selectedMinimumKeys.GetValueOrDefault(key) ?? key), out value);
+
+    private string RecordingMinimumText(string key) => recordingMinimums.GetValueOrDefault(key) ??
+        AmountLabel(Math.Max(0, settings.PlayerTradeMinimums.GetValueOrDefault(key)));
+
+    private void DepthChanged(object sender, TextChangedEventArgs e) => UpdateSelection();
+
+    private void DepthCommitted(object sender, KeyboardFocusChangedEventArgs e)
+    {
+        if (!TryDepth(out decimal depth) || settings.PlayerDepthPercent == depth) return;
+        settings.PlayerDepthPercent = depth;
+        saveSettings?.Invoke();
     }
 
     private void ShowRecording(object sender, RoutedEventArgs e) => Show(recorder == null ? SetupPage : CapturePage);
@@ -174,16 +240,28 @@ internal sealed partial class PlayerPanel : UserControl, IDisposable
 
     private void StartRecording(object sender, RoutedEventArgs e)
     {
-        if (recorder != null || selectedCoin is not { } coin) return;
-        var sources = coin.Markets.Where(market => selection.Contains(market.Key)).Select(PlayerStreams.Describe)
-            .OfType<PlayerMarket>().ToArray();
-        if (sources.Length == 0) return;
+        if (recorder != null || selectedCoin is not { } coin || !TryDepth(out decimal depth)) return;
+        var sources = new List<PlayerMarket>();
+        foreach (var market in coin.Markets.Where(market => selection.Contains(market.Key)))
+        {
+            if (PlayerStreams.Describe(market) is not { } source || !TryRecordingMinimum(market.Key, out decimal minimum)) return;
+            sources.Add(source with { TradeMinimum = minimum });
+        }
+        if (sources.Count == 0) return;
         SetNotice(null);
-        var active = recorder = new(library, coin.Label, sources, runFeed);
+        settings.PlayerDepthPercent = depth;
+        foreach (var source in sources)
+        {
+            string key = new PlayerVolume(source).RecordingPreference;
+            if (source.TradeMinimum > 0) settings.PlayerTradeMinimums[key] = source.TradeMinimum;
+            else settings.PlayerTradeMinimums.Remove(key);
+        }
+        saveSettings?.Invoke();
+        var active = recorder = new(library, coin.Label, sources.ToArray(), runFeed, depth);
         saving = false;
         CaptureTitle.Text = $"{active.Info.Asset}  /  Идёт запись";
         CaptureMarkets.Children.Clear();
-        var labels = new List<TextBlock>(sources.Length);
+        var labels = new List<TextBlock>(sources.Count);
         foreach (var source in active.Info.Markets)
         {
             var group = new StackPanel();
@@ -242,7 +320,8 @@ internal sealed partial class PlayerPanel : UserControl, IDisposable
 
     private void RefreshCapture(PlayerRecorder active)
     {
-        CaptureStatus.Text = $"{ElapsedLabel(active.Elapsed)}    {active.Events:N0} событий    {FileSize(active.Bytes)}";
+        CaptureStatus.Text = $"{ElapsedLabel(active.Elapsed)}    {active.Events:N0} событий    {FileSize(active.Bytes)}" +
+            DepthSummary(active.Info);
         var values = active.Status;
         for (int i = 0; i < values.Count; i++)
         {
@@ -269,7 +348,7 @@ internal sealed partial class PlayerPanel : UserControl, IDisposable
             if (disposed || generation != libraryGeneration || LibraryPage.Visibility != Visibility.Visible) return;
             Recordings.ItemsSource = entries.Select(entry => new RecordingRow(entry,
                 $"{entry.Info.Asset}    {entry.Info.Started.ToLocalTime():dd.MM.yyyy HH:mm:ss}",
-                $"{ElapsedLabel(entry.Index.Duration)}    {FileSize(entry.Bytes)}    " +
+                $"{ElapsedLabel(entry.Index.Duration)}    {FileSize(entry.Bytes)}{DepthSummary(entry.Info)}    " +
                 string.Join(", ", entry.Info.Markets.Select(market => $"{market.Market.Venue.Label()} {market.Market.Source.Segment}")))).ToArray();
             if (select != null)
             {
@@ -327,15 +406,28 @@ internal sealed partial class PlayerPanel : UserControl, IDisposable
         if (disposed || generation.HasValue && generation != openGeneration) { reader.Dispose(); return; }
         CloseReplay();
         replay = reader;
+        simulation = new(entry.Info.Markets);
+        simulationMarks = new PlayerSimMark?[entry.Info.Markets.Length];
         SetNotice(entry.Index.EndReason);
-        Ladders.Children.Clear();
-        ladders = entry.Info.Markets.Select(source => new PlayerLadder(source, Pause)).ToArray();
+        ladders = entry.Info.Markets.Select((source, i) => new PlayerLadder(source, entry.Info.Started,
+            settings.PlayerLadders.GetValueOrDefault(source.Market.Key) ?? new(), next =>
+            {
+                settings.PlayerLadders[source.Market.Key] = next;
+                saveSettings?.Invoke();
+            }, Pause, () => SetLadderVisible(i, false), (action, price, amount) => Simulate(i, action, price, amount),
+            () => CancelSimulated(i))).ToArray();
         foreach (var ladder in ladders) Ladders.Children.Add(ladder);
+        marketItems = entry.Info.Markets.Select((source, i) =>
+        {
+            var item = new MenuItem { Header = source.Market.Label, IsCheckable = true, IsChecked = true, StaysOpenOnClick = true };
+            item.Click += (_, _) => SetLadderVisible(i, item.IsChecked);
+            return item;
+        }).ToArray();
+        LadderChoices.ContextMenu = new ContextMenu { ItemsSource = marketItems, Placement = PlacementMode.Bottom,
+            PlacementTarget = LadderChoices, MaxHeight = 450 };
         FitLadders();
-        Tape.ItemsSource = null;
-        lastTape = [];
         RecordingLabel.Text = $"{entry.Info.Asset}    {entry.Info.Started.ToLocalTime():dd.MM.yyyy HH:mm:ss}    " +
-            $"{entry.Info.Markets.Length} рынков";
+            $"{entry.Info.Markets.Length} рынков{DepthSummary(entry.Info)}";
         internalPosition = true;
         Timeline.Maximum = entry.Index.Duration;
         Timeline.Value = 0;
@@ -365,8 +457,63 @@ internal sealed partial class PlayerPanel : UserControl, IDisposable
     private void FitLadders()
     {
         if (ladders.Length == 0) return;
-        var width = Math.Clamp(Math.Floor((LadderScroll.ActualWidth - 2) / ladders.Length) - 1, 237, 330);
-        foreach (var ladder in ladders) ladder.Width = width;
+        var visible = ladders.Where(ladder => ladder.Visibility == Visibility.Visible).ToArray();
+        LaddersEmpty.Visibility = visible.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
+        LadderChoices.Content = $"Стаканы {visible.Length}/{ladders.Length} ▾";
+        if (visible.Length == 0) return;
+        double width = Math.Clamp(Math.Floor((LadderScroll.ActualWidth - 2) / visible.Length) - 1, 244, 374);
+        foreach (var ladder in visible) ladder.Fit(width);
+    }
+
+    private void ChooseLadders(object sender, RoutedEventArgs e)
+    {
+        if (LadderChoices.ContextMenu is { } menu) menu.IsOpen = true;
+    }
+
+    private void SetLadderVisible(int index, bool visible)
+    {
+        ladders[index].Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
+        marketItems[index].IsChecked = visible;
+        FitLadders();
+        if (!visible || lastFrame == null) return;
+        ladders[index].Show(lastFrame.Books[index], lastTrades![index], position, simulationMarks[index]);
+    }
+
+    private void Simulate(int index, PlayerSimAction action, decimal price, decimal amount)
+    {
+        if (simulation is not { } paper || lastFrame == null) return;
+        long at = position;
+        var book = lastFrame.Books[index];
+        RunSimulation(() =>
+        {
+            if (paper != simulation) return;
+            if (paper.Enter(index, at, action, price, amount, book)) ShowSimulation(index);
+            else ladders[index].ShowSimulationMessage("На этой позиции нет доступного объёма.");
+        });
+    }
+
+    private void CancelSimulated(int index)
+    {
+        if (simulation is not { } paper) return;
+        long at = position;
+        RunSimulation(() =>
+        {
+            if (paper != simulation) return;
+            paper.Cancel(index, at);
+            ShowSimulation(index);
+        });
+    }
+
+    private void RunSimulation(Action update)
+    {
+        if (seeking) queuedSimulation.Enqueue(update);
+        else update();
+    }
+
+    private void ShowSimulation(int index)
+    {
+        simulationMarks[index] = simulation?.View(index, position);
+        ladders[index].ShowSimulation(simulationMarks[index]);
     }
 
     private void GapChanged(object sender, SelectionChangedEventArgs e)
@@ -388,7 +535,17 @@ internal sealed partial class PlayerPanel : UserControl, IDisposable
             {
                 pendingSeek = null;
                 PlayerFrame frame;
-                try { frame = await Task.Run(() => active.MoveTo(at)); }
+                var paper = simulation;
+                long? after = paper?.ScanFrom(at);
+                try
+                {
+                    frame = await Task.Run(() =>
+                    {
+                        var result = active.MoveTo(at);
+                        if (after.HasValue) paper!.Advance(at, active.PrintsBetween(after.Value, at));
+                        return result;
+                    });
+                }
                 catch (Exception ex) when (FileError(ex) || ex is ObjectDisposedException)
                 {
                     if (disposed || active != replay) continue;
@@ -399,44 +556,24 @@ internal sealed partial class PlayerPanel : UserControl, IDisposable
                 }
                 if (disposed || active != replay || !playing && pendingSeek != null) continue;
                 position = at;
-                for (int i = 0; i < ladders.Length; i++) ladders[i].Show(frame.Books[i]);
-                ShowTape(frame, active.Entry.Info);
+                lastFrame = frame;
+                lastTrades = frame.Tape.ToLookup(row => row.Market);
+                for (int i = 0; i < ladders.Length; i++)
+                {
+                    simulationMarks[i] = paper?.View(i, at);
+                    if (ladders[i].Visibility == Visibility.Visible)
+                        ladders[i].Show(frame.Books[i], lastTrades[i], at, simulationMarks[i]);
+                }
                 UpdatePosition(active.Entry, at);
             }
         }
-        finally { seeking = false; }
-    }
-
-    private void ShowTape(PlayerFrame frame, PlayerRecordingInfo info)
-    {
-        TapeStatus.Text = frame.Books.All(book => book.TradeIssue != null) ? "Подключение ленты или разрыв" :
-            frame.Books.Any(book => book.TradeIssue != null) ? "Есть разрыв ленты • время получения" : "Время получения";
-        if (frame.Tape.SequenceEqual(lastTape)) return;
-        lastTape = frame.Tape;
-        Tape.ItemsSource = frame.Tape.Select(row => PresentPrint(row, info)).ToArray();
-    }
-
-    private static TapeRow PresentPrint(PlayerTapeRow row, PlayerRecordingInfo info)
-    {
-        var source = info.Markets[row.Market];
-        var print = row.Print;
-        var at = info.Started.AddTicks(row.At * 10).ToLocalTime();
-        string side = print.Side switch { PlayerSide.Buy => "Покупка", PlayerSide.Sell => "Продажа", _ => "Сторона неизвестна" };
-        var size = PlayerLadder.Number(print.Size);
-        var price = PlayerLadder.Number(print.Price);
-        string sourceTime = DateTimeOffset.FromUnixTimeMilliseconds(print.ExchangeTime / 1000)
-            .AddTicks(print.ExchangeTime % 1000 * 10).ToLocalTime().ToString("HH:mm:ss.ffffff", CultureInfo.InvariantCulture);
-        string detail = $"{source.Market.Label}\n{side}  {size} {source.Quantity} по {price} {source.Market.Quote}\n" +
-            $"Время биржи {sourceTime} / получено {at:HH:mm:ss.fff}\n{source.Prints}";
-        if (print.Id != null) detail += $"\nID сделки {print.Id}";
-        if (print.BidOrder != null) detail += $"\nID bid {print.BidOrder}";
-        if (print.AskOrder != null) detail += $"\nID ask {print.AskOrder}";
-        if (print.Liquidation) detail += "\nЛиквидация";
-        if (print.Rpi) detail += "\nRPI";
-        string code = VenueCode(source.Market.Venue);
-        if (source.Market.Venue != Venue.Alpha) code += source.Market.Contract == null ? " S" : " F";
-        return new(at.ToString("HH:mm:ss.fff", CultureInfo.InvariantCulture), code,
-            price, size, Terminal.Brush(print.Side switch { PlayerSide.Buy => "Rising", PlayerSide.Sell => "Falling", _ => "Muted" }), detail);
+        finally
+        {
+            seeking = false;
+            bool updated = queuedSimulation.Count != 0;
+            while (queuedSimulation.TryDequeue(out var update)) update();
+            if (updated && !disposed && simulation?.ScanFrom(position) != null) _ = Seek(position);
+        }
     }
 
     private void UpdatePosition(PlayerLibraryEntry entry, long at)
@@ -518,10 +655,16 @@ internal sealed partial class PlayerPanel : UserControl, IDisposable
         pendingSeek = null;
         if (replay is not { } old) return;
         replay = null;
+        simulation = null;
+        queuedSimulation.Clear();
+        simulationMarks = [];
+        marketItems = [];
+        lastFrame = null;
+        lastTrades = null;
+        if (LadderChoices.ContextMenu is { } menu) menu.IsOpen = false;
+        LadderChoices.ContextMenu = null;
         Ladders.Children.Clear();
         ladders = [];
-        Tape.ItemsSource = null;
-        lastTape = [];
         _ = Task.Run(old.Dispose);
     }
 
@@ -545,19 +688,17 @@ internal sealed partial class PlayerPanel : UserControl, IDisposable
     }
 
     private static string FileSize(long bytes) => bytes >= 1024 * 1024 ? $"{bytes / (1024d * 1024):0.0} МБ" : $"{bytes / 1024d:0.0} КБ";
+    internal static string AmountLabel(decimal amount) => amount.ToString("0.############################", CultureInfo.CurrentCulture);
+    private static string DepthSummary(PlayerRecordingInfo info) => info.DepthPercent is { } depth
+        ? $"    Глубина ±{AmountLabel(depth)}%" : "";
     private static string FeedLabel(PlayerFeed feed) => feed switch { PlayerFeed.Book => "стакан", PlayerFeed.Trades => "сделки", _ => "заявки" };
-    private static string VenueCode(Venue venue) => venue switch
-    {
-        Venue.Binance => "BN", Venue.Alpha => "ALPHA", Venue.Bybit => "BY", Venue.Okx => "OKX", Venue.Gate => "GATE",
-        Venue.KuCoin => "KU", Venue.Bitget => "BG", Venue.Kraken => "KR", Venue.Hyperliquid => "HL", Venue.Lighter => "LT",
-        _ => venue.Label()
-    };
     private static bool FileError(Exception ex) => ex is IOException or InvalidDataException or UnauthorizedAccessException or JsonException;
 
     public void Dispose()
     {
         if (disposed) return;
         disposed = true;
+        bitMartRequest?.Cancel();
         timer.Stop();
         recorder?.Stop();
         CloseReplay();

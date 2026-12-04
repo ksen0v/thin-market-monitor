@@ -1,9 +1,12 @@
 using System.IO;
 using System.Net.Http;
 using System.Security.Cryptography;
+using System.Text.Json;
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
+using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
@@ -23,7 +26,7 @@ internal static class PlayerChecks
         {
             emitters[market == spot ? 0 : 1].SetResult(emit);
             await Task.Delay(Timeout.Infinite, ct);
-        });
+        }, depthPercent: 100m);
         var second = new PlayerRecorder(library, "ETH", [spot], (_, _, ct) => Task.Delay(Timeout.Infinite, ct));
         try
         {
@@ -38,7 +41,8 @@ internal static class PlayerChecks
             await Task.Delay(3);
             var deep = Enumerable.Range(1, 84).Select(i => new PlayerLevel(90m + i / 100m, 1m)).ToArray();
             for (int i = 0; i < 1_120; i++)
-                emit[0](Book(PlayerEventKind.BookDelta, i + 2, [new(100m, i + 5), new(95m, 0m), ..deep], []));
+                emit[0](Book(PlayerEventKind.BookDelta, i + 2, [new(100m, i + 5), new(95m, 0m),
+                    ..deep.Select(level => level with { Size = i + 2 })], []));
             await Task.Delay(3);
             emit[0](new(PlayerEventKind.BookGap, Note: "Проверка пропуска"));
             emit[0](new(PlayerEventKind.TradeGap, Note: "Проверка переподписки"));
@@ -84,6 +88,10 @@ internal static class PlayerChecks
             File.WriteAllBytes(Path.Combine(temp.Path, "incomplete" + PlayerLibrary.Extension), [0, 1, 2, 3, 4]);
             Check(library.List().Unreadable == 1, "A damaged file must not prevent a good recording from opening.");
             VerifyContinuity(spot);
+            await VerifyDepthAndTradeMinimum(library);
+            VerifySimulation(spot);
+            VerifyBitMartWire();
+            VerifyLegacyReplay(library, spot, lighter);
         }
         finally
         {
@@ -101,7 +109,7 @@ internal static class PlayerChecks
         Check(rejected && !PlayerStreams.ApplyRange(new(PlayerEventKind.BookDelta, Sequence: 10, FirstSequence: 8), 11),
             "A missing update must be rejected and an obsolete one ignored.");
         Check(PlayerStreams.AcceptBinanceLinked(new(PlayerEventKind.BookDelta, Sequence: 300, FirstSequence: 210, PreviousSequence: 195),
-            200, false, alpha: true), "Alpha must bridge using pu, even when U skips update IDs.");
+            200, false, bridgeWithPrevious: true), "Aster and Alpha must bridge using pu, even when U skips update IDs.");
         rejected = false;
         try { PlayerStreams.AcceptBybit(83, 990, 1, 21, linked: true); }
         catch (IOException) { rejected = true; }
@@ -112,6 +120,143 @@ internal static class PlayerChecks
         state.Apply(Book(PlayerEventKind.BookDelta, 2, [new(97m, 7m), new(99m, 5m), new(100m, 0m)], []));
         Check(state.View().Bids.Select(level => level.Price).SequenceEqual(new[] { 99m, 98m }),
             "Updates outside limited snapshot coverage must not be presented as complete depth.");
+    }
+
+    private static async Task VerifyDepthAndTradeMinimum(PlayerLibrary library)
+    {
+        var markets = Enumerable.Range(0, 12).Select(i =>
+            PlayerStreams.Describe(new(Venue.Binance, $"BTC-{i}", "BTC", "USDT"))! with { TradeMinimum = i == 0 ? 10 : 0 })
+            .ToArray();
+        var emitters = markets.Select(_ => new TaskCompletionSource<Action<PlayerEvent>>(TaskCreationOptions.RunContinuationsAsynchronously)).ToArray();
+        var recorder = new PlayerRecorder(library, "BTC", markets, async (source, emit, ct) =>
+        {
+            emitters[Array.IndexOf(markets, source)].SetResult(emit);
+            await Task.Delay(Timeout.Infinite, ct);
+        });
+        try
+        {
+            var emit = await Task.WhenAll(emitters.Select(t => t.Task)).WaitAsync(TimeSpan.FromSeconds(5));
+            foreach (var publish in emit)
+            {
+                publish(new(PlayerEventKind.TradeReady));
+                publish(Book(PlayerEventKind.BookSnapshot, 1, [new(100, 4), new(99, 5), new(98, 9), new(97, 3)],
+                    [new(101, 2), new(102, 3), new(103, 4)]));
+            }
+            await Task.Delay(4);
+            var small = new PlayerPrint(100, .09m, 1_798_000_000_000_000, PlayerSide.Sell, "small");
+            var enough = small with { Size = .1m, Id = "enough" };
+            emit[0](new(PlayerEventKind.Prints, Prints: [small, enough]));
+            emit[1](new(PlayerEventKind.Prints, Prints: [small]));
+            emit[0](Book(PlayerEventKind.BookDelta, 2, [new(100, 0), new(99, 0)], []));
+            await Task.Delay(4);
+            emit[0](Book(PlayerEventKind.BookDelta, 3, [new(100, 6)], []));
+            recorder.Stop();
+            var archived = await recorder.Completion.WaitAsync(TimeSpan.FromSeconds(5));
+            Check(archived.Info.Markets.Length == 12 && archived.Info.DepthPercent == 2 && archived.Info.Markets[0].TradeMinimum == 10,
+                "The archive must retain more than eight markets and store the default depth and trade minimum.");
+            var events = ReadEvents(archived);
+            var updates = events.Where(e => e.Market == 0 && e.Kind == PlayerEventKind.BookDelta).ToArray();
+            using var replay = new PlayerReplay(archived.Path);
+            var mid = replay.MoveTo(updates[0].At);
+            Check(mid.Books[0].Bids.SequenceEqual(new[] { new PlayerLevel(98, 9) }) &&
+                mid.Books[0].Asks.SequenceEqual(new[] { new PlayerLevel(101, 2) }),
+                "A moving depth window must restore known levels that entered its price range.");
+            var end = replay.MoveTo(archived.Index.Duration);
+            Check(end.Books[0].Bids.SequenceEqual(new[] { new PlayerLevel(100, 6) }) &&
+                end.Books[0].Asks.Select(x => x.Price).SequenceEqual(new[] { 101m, 102m }) &&
+                end.Books.All(book => book.BookIssue == null), "All depth windows must restore independently on seek.");
+            Check(events.Where(e => e.Kind == PlayerEventKind.Prints).SelectMany(e => e.Prints!).Select(t => t.Id)
+                .SequenceEqual(new[] { "enough", "small" }), "The recording filter must use each market's own threshold.");
+            Check(end.Tape.Select(row => row.Market).Distinct().Count() == 2, "Markets must keep separate prints.");
+        }
+        finally
+        {
+            recorder.Stop();
+            await recorder.Completion;
+        }
+    }
+
+    private static void VerifySimulation(PlayerMarket spot)
+    {
+        var book = new PlayerBookView([new(99, 3)], [new(101, 1), new(102, 1)], null, null);
+        var sim = new PlayerSimulation([spot]);
+        var actions = new[] { PlayerSimAction.FromClick(BookSide.Ask, false), PlayerSimAction.FromClick(BookSide.Ask, true),
+            PlayerSimAction.FromClick(BookSide.Bid, false), PlayerSimAction.FromClick(BookSide.Bid, true) };
+        Check(actions.SequenceEqual(new PlayerSimAction[] { new(PlayerSide.Buy, true), new(PlayerSide.Sell, false),
+            new(PlayerSide.Buy, false), new(PlayerSide.Sell, true) }), "Ask and bid clicks must route to the four requested actions.");
+        Check(sim.Enter(0, 10, actions[0], 102, 250, book) && sim.View(0, 10) is { Side: PlayerSide.Buy, Price: 101.5m, Pending: false },
+            "A market buy must use the recorded ask liquidity and show a partial fill at its weighted average.");
+        Check(sim.Enter(0, 15, actions[3], 99, 100, book) && sim.View(0, 15) is { Side: PlayerSide.Sell, Price: 99m },
+            "A market sell must use bids.");
+        Check(sim.Enter(0, 20, actions[2], 99, 100, book), "A bid click must submit a simulated buy limit.");
+        sim.Advance(23, [Print(21, 99, PlayerSide.Sell), Print(22, 98, PlayerSide.Buy), Print(23, 98, PlayerSide.Sell, .5m)]);
+        Check(sim.View(0, 20) is { Pending: true } && sim.View(0, 23)?.Text.Contains("частично", StringComparison.Ordinal) == true,
+            "A buy limit must fill only from later sell prints beyond its price.");
+        sim.Advance(30, [Print(29, 98, PlayerSide.Sell)]);
+        Check(sim.View(0, 30) is { Pending: false, Price: 99m } && sim.View(0, 21) is { Pending: true },
+            "Rewind must remove fills occurring after the current time.");
+        Check(sim.Enter(0, 31, actions[1], 101, 100, book), "An ask click must submit a simulated sell limit.");
+        sim.Advance(40, [Print(38, 102, PlayerSide.Buy)]);
+        Check(sim.View(0, 40) is { Pending: false, Side: PlayerSide.Sell, Price: 101m }, "A subsequent buy print fills the sell limit.");
+        var inverse = new PlayerVolume(spot with
+        {
+            Market = new(Venue.Binance, "BTCUSD_PERP", "BTC", "USD", new("coinm", 100, QuantityUnit.Quote))
+        });
+        Check(inverse.Dollars(50_000, 3) == 300 && inverse.Coins(50_000, 3) == .006, "Coin-margined volume must use the face value.");
+
+        static PlayerEvent Print(long at, decimal price, PlayerSide side, decimal size = 2m) =>
+            new(PlayerEventKind.Prints, At: at, Prints: [new(price, size, 1, side)]);
+    }
+
+    private static void VerifyBitMartWire()
+    {
+        using var snapshot = JsonDocument.Parse("""
+            {"symbol":"BTC_USDT","asks":[["110","7"]],"bids":[["101","6"]],"ms_t":1796350000000,"type":"snapshot","version":60}
+            """);
+        using var delta = JsonDocument.Parse("""
+            {"symbol":"BTCUSDT","asks":[],"bids":[{"price":"100","vol":"0"}],"ms_t":1796350000001,"type":"update","version":61}
+            """);
+        using var trade = JsonDocument.Parse("""
+            {"symbol":"BTCUSDT","deal_price":"100","deal_vol":"131","m":false,"trade_id":3000001782950957,"created_at":"2026-12-04T03:34:09.454113642Z"}
+            """);
+        var parsed = PlayerStreams.DecodeBitMartBook(snapshot.RootElement, true);
+        var changed = PlayerStreams.DecodeBitMartBook(delta.RootElement, false);
+        Check(parsed is { Kind: PlayerEventKind.BookSnapshot, Sequence: 60 } &&
+            PlayerStreams.ApplyRange(changed, parsed.Sequence!.Value) && changed.Bids?.Single().Size == 0,
+            "BitMart spot snapshots and futures updates must preserve levels, versions and deletions.");
+        Check(PlayerStreams.DecodeBitMartTrade(trade.RootElement, false) is
+            { Side: PlayerSide.Buy, Id: "3000001782950957", Size: 131, ExchangeTime: > 0 },
+            "BitMart futures trades must preserve maker direction, timestamp and ID.");
+    }
+
+    private static void VerifyLegacyReplay(PlayerLibrary library, PlayerMarket spot, PlayerMarket lighter)
+    {
+        PlayerMarket[] markets = [spot, lighter];
+        var archive = new PlayerRecordingInfo(Guid.NewGuid(), "BTC", DateTimeOffset.UtcNow, markets);
+        string path = library.NewPath(archive.Id);
+        var state = new PlayerState(markets);
+        var seed = state.Frame();
+        var start = Book(PlayerEventKind.BookSnapshot, 1, [new(100, 1), new(10, 2)], [new(101, 3)]) with { At = 1 };
+        var quiet = new PlayerEvent(PlayerEventKind.Prints, Market: 1, At: 2, Prints: [new(101, 1, 1, PlayerSide.Buy, "quiet")]);
+        var busy = new PlayerEvent(PlayerEventKind.Prints, At: 3, Prints: [new(100, 1, 2, PlayerSide.Sell, "busy")]);
+        state.Apply(start);
+        state.Apply(quiet);
+        using (var stream = File.Create(path))
+        using (var writer = new BinaryWriter(stream))
+        {
+            PlayerArchive.WriteHeader(writer, archive);
+            long first = stream.Position;
+            PlayerArchive.WriteChunk(writer, new(seed, [start, quiet]));
+            long second = stream.Position;
+            PlayerArchive.WriteChunk(writer, new(state.Frame() with { Tape = [] }, [busy]));
+            PlayerArchive.WriteIndex(writer, new(3, 3, [new(1, first), new(3, second)], [], null));
+        }
+        using var replay = new PlayerReplay(path);
+        var end = replay.MoveTo(3);
+        Check(end.Books[0].Bids.Last().Price == 10 && end.Tape.Select(row => row.Print.Id).SequenceEqual(new[] { "busy", "quiet" }),
+            "A legacy seek must keep unprojected depth and reconstruct each recent tape.");
+        Check(replay.PrintsBetween(1, 3).SelectMany(row => row.Prints!).Select(t => t.Id).SequenceEqual(new[] { "quiet", "busy" }),
+            "Simulated limits must see the archived prints in journal order across checkpoint boundaries.");
     }
 
     public static async Task<int> Live(string directory, string? scope = null)
@@ -147,6 +292,12 @@ internal static class PlayerChecks
             new(Venue.Htx, "btcusdt", "BTC", "USDT"),
             new(Venue.Htx, "BTC-USDT", "BTC", "USDT", new("linear")),
             new(Venue.Htx, "BTC-USD", "BTC", "USD", new("inverse")),
+            new(Venue.Aster, "BTCUSDT", "BTC", "USDT"),
+            new(Venue.Aster, "BTCUSDT", "BTC", "USDT", new("usdm")),
+            new(Venue.BitMart, "BTC_USDT", "BTC", "USDT"),
+            new(Venue.BitMart, "BTCUSDT", "BTC", "USDT", new("usdm", .001)),
+            new(Venue.Aster, "EVAAUSDT", "EVAA", "USDT"),
+            new(Venue.Aster, "EVAAUSDT", "EVAA", "USDT", new("usdm")),
             new(Venue.Alpha, "ALPHA_409USDT", "EVAA", "USDT"),
             new(Venue.Gate, "EVAA_USDT", "EVAA", "USDT"),
             new(Venue.Bitget, "EVAAUSDT", "EVAA", "USDT"),
@@ -155,8 +306,25 @@ internal static class PlayerChecks
         if (scope != null)
             all = all.Where(market => scope.Split(',').Contains(market.Venue.ToString(), StringComparer.OrdinalIgnoreCase)).ToArray();
         Check(all.Length > 0, "Select an exchange from the live player probes.");
+        if (all.Any(market => market.Venue is Venue.BitMart or Venue.Aster))
+        {
+            var venues = all.Select(market => market.Venue).Distinct().ToHashSet();
+            await Task.WhenAll(ExchangeApi.AdditionalPlayerSources.Where(source => venues.Contains(source.Venue)).Select(async source =>
+            {
+                var catalog = await api.LoadCatalog(source, CancellationToken.None);
+                Console.WriteLine($"{source.Label}: catalog={catalog.Markets.Count} {catalog.Error}");
+                if (source.Venue == Venue.Aster)
+                    Check(catalog.Markets.Any(market => market.Symbol == "EVAAUSDT"), $"{source.Label} did not list EVAA.");
+                if (source.Venue == Venue.BitMart)
+                {
+                    var fallback = await PlayerStreams.FindBitMartMarkets(source, "BTC", ["USDT"], CancellationToken.None);
+                    Check(fallback.Any(market => market.Quote == "USDT"), $"{source.Label} did not confirm the fallback BTC/USDT.");
+                    Console.WriteLine($"{source.Label}: public lookup={string.Join(", ", fallback.Select(market => market.Symbol))}");
+                }
+            }));
+        }
         bool success = true;
-        foreach (var group in all.GroupBy(market => market.Base).SelectMany(asset => asset.Chunk(PlayerRecorder.MaxMarkets)))
+        foreach (var group in all.GroupBy(market => market.Base).Select(asset => asset.ToArray()))
         {
             var recorder = new PlayerRecorder(library, group[0].Base, group.Select(market => PlayerStreams.Describe(market)!).ToArray(),
                 streams.Record);
@@ -167,7 +335,7 @@ internal static class PlayerChecks
             using var replay = new PlayerReplay(entry.Path);
             foreach (long at in new[] { entry.Index.Duration / 2, entry.Index.Duration, 0, entry.Index.Duration / 3 })
             {
-                var linear = new PlayerState(entry.Info.Markets);
+                var linear = new PlayerState(entry.Info.Markets, projected: true);
                 foreach (var item in events.TakeWhile(row => row.At <= at)) linear.Apply(item);
                 Check(SameFrame(linear.Frame(), replay.MoveTo(at)), $"Indexed seek diverged at {at} in {entry.Info.Id}.");
             }
@@ -185,7 +353,8 @@ internal static class PlayerChecks
                 Console.WriteLine($"{group[i].Key,-38} snapshots={snapshots} levels={depth} deltas={changes} trades={trades} orders={orders} disruptions={gaps}");
                 foreach (string note in rows.Select(row => row.Note).OfType<string>().Distinct().Take(5)) Console.WriteLine("  " + note);
                 success &= snapshots > 0 && depth > 0 && (!entry.Info.Markets[i].OrderSnapshots || orders > 0) &&
-                    (group[i].Base != "BTC" && group[i].Venue != Venue.Alpha || trades > 0) &&
+                    (group[i].Venue == Venue.Aster && group[i].Contract == null && group[i].Base == "BTC" ||
+                        group[i].Base != "BTC" && group[i].Venue is not (Venue.Alpha or Venue.Aster) || trades > 0) &&
                     (group[i].Venue != Venue.Alpha || changes > 0) && recorder.Status[i] is { Book: null, Trades: null };
             }
         }
@@ -219,6 +388,8 @@ internal static class PlayerChecks
         var library = new PlayerLibrary(temp.Path);
         var markets = new[] { new Market(Venue.Binance, "EVAAUSDT", "EVAA", "USDT", new("usdm")),
             new Market(Venue.Gate, "EVAA_USDT", "EVAA", "USDT"), new Market(Venue.Bitget, "EVAAUSDT", "EVAA", "USDT") };
+        var settings = new Settings();
+        settings.PlayerLadders[markets[0].Key] = new(Dollars: true, TradeMinimum: 500);
         using var panel = new PlayerPanel(library, async (market, emit, ct) =>
         {
             decimal anchor = market.Market.Venue == Venue.Binance ? 2.854m : market.Market.Venue == Venue.Gate ? 2.877m : 2.861m;
@@ -240,7 +411,7 @@ internal static class PlayerChecks
             await Task.Delay(Timeout.Infinite, ct);
             PlayerLevel[] Levels(int sign) => Enumerable.Range(1, 200).Select(i =>
                 new PlayerLevel(anchor + i * .0001m * sign, (i * 372.1731m % 21938m) / (i % 5 + 1))).ToArray();
-        });
+        }, settings);
         var window = new Window { Width = 1180, Height = 720, Content = panel };
         window.Show();
         try
@@ -251,8 +422,19 @@ internal static class PlayerChecks
                 ((StackPanel)card.Child).Children.OfType<CheckBox>()).ToArray();
             Check(options.Length == 3, "The picker should show three different EVAA markets.");
             foreach (var option in options) option.IsChecked = true;
+            var depth = Find<TextBox>("DepthInput");
+            Check(depth.Text == "2", "The default recording depth must be 2%.");
+            depth.Text = "0";
+            Check(!Find<Button>("StartRecordingButton").IsEnabled, "An invalid depth must block recording.");
+            depth.Text = "1,5";
+            var minimum = Find<WrapPanel>("MarketChoices").Children.OfType<Border>().SelectMany(card =>
+                ((StackPanel)card.Child).Children.OfType<DockPanel>()).SelectMany(row => row.Children.OfType<TextBox>()).First();
+            minimum.Text = "порог";
+            Check(!Find<Button>("StartRecordingButton").IsEnabled, "An invalid minimum must block recording for the selected market.");
+            minimum.Text = "150";
             Click("StartRecordingButton");
-            Check(panel.IsRecording && library.List().Entries.Length == 0, "Recording should start from the market picker.");
+            Check(panel.IsRecording && library.List().Entries.Length == 0 && settings.PlayerDepthPercent == 1.5m &&
+                settings.PlayerTradeMinimums[markets[0].Key] == 150, "Recording should start and remember its settings.");
             await Task.Delay(420);
             Click("StopRecordingButton");
             await WaitFor(() => Find<ListBox>("Recordings").Items.Count == 1);
@@ -260,19 +442,50 @@ internal static class PlayerChecks
             Click("OpenRecordingButton");
             await WaitFor(() => Find<StackPanel>("Ladders").Children.Count == 3);
             var slider = Find<Slider>("Timeline");
-            var tape = Find<ListBox>("Tape");
+            var ladders = Find<StackPanel>("Ladders").Children.OfType<PlayerLadder>().ToArray();
             slider.Value = slider.Maximum;
-            await WaitFor(() => tape.Items.Count >= 12);
+            await WaitFor(() => ladders.All(ladder => ladder.VisiblePrintCount > 0));
             window.UpdateLayout();
-            Check(tape.ActualHeight > 100 && Find<StackPanel>("Ladders").Children.OfType<FrameworkElement>()
-                .All(book => book.ActualWidth >= 200 && book.ActualHeight > 100), "Books and the tape should all be visible.");
+            Check(ladders.All(book => book.ActualWidth >= 200 && book.ActualHeight > 100) &&
+                ladders[0].VisiblePrintCount < ladders[1].VisiblePrintCount, "Each ladder must have its own trade display filter.");
+            var plot = Children<PlayerLadderPlot>(ladders[0]).Single();
+            var groups = Children<ComboBox>(ladders[0]).Single(box => AutomationProperties.GetName(box) == "Сжатие стакана");
+            Check(plot.Options.Dollars, "The saved dollar display applies to its market.");
+            int rows = plot.RowCount;
+            groups.SelectedIndex = 2;
+            Check(plot.RowCount == (rows + 4) / 5 && settings.PlayerLadders[markets[0].Key].Group == 5,
+                "The chosen group reduces visible rows and is remembered.");
+            groups.SelectedIndex = 0;
+            var close = Children<Button>(ladders[0]).Single(button => AutomationProperties.GetName(button).StartsWith("Закрыть стакан"));
+            close.RaiseEvent(new(ButtonBase.ClickEvent));
+            Check(ladders[0].Visibility == Visibility.Collapsed, "Closing one ladder must hide it.");
+            var item = (MenuItem)Find<Button>("LadderChoices").ContextMenu.Items[0];
+            item.IsChecked = true;
+            item.RaiseEvent(new(MenuItem.ClickEvent));
+            Check(ladders[0].Visibility == Visibility.Visible && ladders[0].VisiblePrintCount > 0,
+                "Reopening a ladder must restore its current book and own prints.");
             Capture("playback.png");
+            string path = library.List().Entries.Single().Path;
+            var before = SHA256.HashData(File.ReadAllBytes(path));
+            Children<CheckBox>(ladders[0]).Single().IsChecked = true;
+            window.UpdateLayout();
+            var ask = new Point(plot.ActualWidth - 8, Math.Floor((plot.ActualHeight - 20) / 2) - 5);
+            Check(!ladders[0].TrySimulateAt(new(10, ask.Y), MouseButton.Left) &&
+                ladders[0].TrySimulateAt(ask, MouseButton.Left) && plot.Mark?.Text.StartsWith("Лонг") == true,
+                "The ordinary ladder hit test must route only a price-column click to the simulated market entry.");
+            Capture("simulation.png");
+            Check(ladders[0].TrySimulateAt(ask, MouseButton.Right) && plot.Mark is { Pending: true, Side: PlayerSide.Sell },
+                "A right-click on ask must place a sell limit.");
+            Children<Button>(ladders[0]).Single(button => AutomationProperties.GetName(button).StartsWith("Снять"))
+                .RaiseEvent(new(ButtonBase.ClickEvent));
+            Check(plot.Mark is { Pending: false } && before.SequenceEqual(SHA256.HashData(File.ReadAllBytes(path))),
+                "Canceling a simulated limit must not change the recorded file.");
             slider.Value = 0;
-            await WaitFor(() => tape.Items.Count == 0);
+            await WaitFor(() => ladders.All(ladder => ladder.VisiblePrintCount == 0));
             var speed = Find<ComboBox>("Speed");
             speed.SelectedIndex = 4;
             Click("PlayButton");
-            await WaitFor(() => slider.Value == slider.Maximum && tape.Items.Count >= 12);
+            await WaitFor(() => slider.Value == slider.Maximum && ladders.All(ladder => ladder.VisiblePrintCount > 0));
             Capture("playback-end.png");
             Click("NewRecordingTab");
             Capture("selection.png");
@@ -280,6 +493,15 @@ internal static class PlayerChecks
         finally { window.Close(); }
 
         T Find<T>(string name) where T : FrameworkElement => (T)panel.FindName(name);
+        static IEnumerable<T> Children<T>(DependencyObject root) where T : DependencyObject
+        {
+            for (int i = 0; i < VisualTreeHelper.GetChildrenCount(root); i++)
+            {
+                var child = VisualTreeHelper.GetChild(root, i);
+                if (child is T match) yield return match;
+                foreach (var descendant in Children<T>(child)) yield return descendant;
+            }
+        }
         void Click(string name)
         {
             var button = Find<Button>(name);

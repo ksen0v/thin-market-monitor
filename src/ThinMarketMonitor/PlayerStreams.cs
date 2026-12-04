@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
+using System.IO.Compression;
 using System.Net;
 using System.Net.Http;
 using System.Net.WebSockets;
@@ -24,6 +25,11 @@ internal sealed partial class PlayerStreams(ExchangeApi api)
                 "Агрегированные сделки Binance"),
             Venue.Alpha => new(market, 1000, PlayerBookMode.SeededDepth,
                 "L2 • UI и API, стартовый снимок до 1 000 уровней с каждой стороны", market.Base, "Агрегированные сделки Binance Alpha"),
+            Venue.Aster => new(market, 1000, PlayerBookMode.SeededDepth, "L2 • стартовый снимок до 1 000 уровней с каждой стороны",
+                market.Base, spot ? "Отдельные сделки" : "Агрегированные сделки Aster"),
+            Venue.BitMart => new(market, spot ? 100 : 50, PlayerBookMode.SeededDepth,
+                spot ? "L2 • стартовый снимок до 100 уровней с каждой стороны" : "L2 • стартовый снимок до 50 уровней с каждой стороны",
+                spot ? market.Base : "контр.", "Публичные сделки BitMart"),
             Venue.Bybit => new(market, 10000, PlayerBookMode.SeededDepth,
                 "L2 • глубокий публичный стакан Bybit, без RPI",
                 market.Contract?.Product == "inverse" ? "контр." : market.Base, "Отдельные сделки"),
@@ -59,7 +65,7 @@ internal sealed partial class PlayerStreams(ExchangeApi api)
         var sink = new PlayerFeedSink(emit);
         return source.Market.Venue switch
         {
-            Venue.Binance or Venue.Alpha => Task.WhenAll(
+            Venue.Binance or Venue.Alpha or Venue.Aster => Task.WhenAll(
                 Retry(() => BinanceBook(source, sink, ct), sink, PlayerFeed.Book, ct),
                 Retry(() => BinanceTrades(source.Market, sink, ct), sink, PlayerFeed.Trades, ct)),
             Venue.Okx => Task.WhenAll(
@@ -73,6 +79,7 @@ internal sealed partial class PlayerStreams(ExchangeApi api)
                 Retry(() => LighterOrders(source.Market, sink, ct), sink, PlayerFeed.Orders, ct)),
             Venue.Mexc => Retry(() => Mexc(source, sink, ct), sink, null, ct),
             Venue.Weex => Retry(() => Weex(source, sink, ct), sink, null, ct),
+            Venue.BitMart => Retry(() => BitMart(source, sink, ct), sink, null, ct),
             Venue.Htx => Task.WhenAll(
                 Retry(() => HtxBook(source, sink, ct), sink, PlayerFeed.Book, ct),
                 Retry(() => HtxTrades(source.Market, sink, ct), sink, PlayerFeed.Trades, ct)),
@@ -262,10 +269,23 @@ internal sealed class PlayerSocket : IAsyncDisposable
     public Task<WebSocketMessageType> Read(int timeout = 50_000) =>
         ExtendedStreams.ReadMessage(socket, buffer, payload, Token, TimeSpan.FromMilliseconds(timeout));
 
-    public async Task<JsonDocument> Json(int timeout = 50_000, bool gzip = false)
+    public async Task<JsonDocument> Json(int timeout = 50_000, bool gzip = false, bool deflate = false)
     {
         if (gzip) return await ExtendedStreams.Read(socket, buffer, payload, true, Token, TimeSpan.FromMilliseconds(timeout));
-        await Read(timeout);
+        var type = await Read(timeout);
+        if (deflate && type == WebSocketMessageType.Binary)
+        {
+            payload.Position = 0;
+            using var unzip = new DeflateStream(payload, CompressionMode.Decompress, leaveOpen: true);
+            using var plain = new MemoryStream();
+            int size;
+            while ((size = unzip.Read(buffer)) != 0)
+            {
+                if (plain.Length + size > 2_000_000) throw new IOException("Слишком большое сообщение BitMart");
+                plain.Write(buffer, 0, size);
+            }
+            return JsonDocument.Parse(plain.GetBuffer().AsMemory(0, (int)plain.Length));
+        }
         return Payload.Span.SequenceEqual("pong"u8) ? JsonDocument.Parse("\"pong\"") : JsonDocument.Parse(Payload);
     }
 

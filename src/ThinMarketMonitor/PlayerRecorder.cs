@@ -9,7 +9,6 @@ internal sealed record PlayerMarketStatus(string? Book, string? Trades, string? 
 
 internal sealed class PlayerRecorder
 {
-    public const int MaxMarkets = 8;
     private const int MaxQueuedItems = 4096;
     private const int MaxQueuedWeight = 384_000;
     private const int ChunkEvents = 4096;
@@ -23,18 +22,24 @@ internal sealed class PlayerRecorder
         SingleReader = true, SingleWriter = true, FullMode = BoundedChannelFullMode.Wait
     });
     private readonly object ingress = new();
+    private readonly PlayerVolume[] volumes;
     private Task? stopping;
     private long stoppedAt, written, savedBytes;
     private int queuedWeight;
     private string? endReason;
     private PlayerMarketStatus[] status;
 
-    public PlayerRecorder(PlayerLibrary library, string asset, PlayerMarket[] markets, PlayerFeedRunner runFeed)
+    public PlayerRecorder(PlayerLibrary library, string asset, PlayerMarket[] markets, PlayerFeedRunner runFeed,
+        decimal depthPercent = PlayerDepthWindow.DefaultPercent)
     {
-        if (markets.Length is 0 or > MaxMarkets || markets.DistinctBy(m => m.Market.Key).Count() != markets.Length)
-            throw new ArgumentException("Выберите от одного до восьми разных рынков", nameof(markets));
+        if (markets.Length == 0 || markets.DistinctBy(m => m.Market.Key).Count() != markets.Length)
+            throw new ArgumentException("Выберите один или несколько разных рынков", nameof(markets));
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(depthPercent);
+        if (markets.Any(market => market.TradeMinimum < 0))
+            throw new ArgumentException("Минимальный объём сделки должен быть от нуля", nameof(markets));
 
-        Info = new(Guid.NewGuid(), asset, DateTimeOffset.UtcNow, markets.ToArray());
+        Info = new(Guid.NewGuid(), asset, DateTimeOffset.UtcNow, markets.ToArray(), depthPercent);
+        volumes = markets.Select(market => new PlayerVolume(market)).ToArray();
         status = markets.Select(m => new PlayerMarketStatus("Ожидание снимка", "Подключение ленты",
             m.OrderSnapshots ? "Ожидание снимка заявок" : null)).ToArray();
         Completion = Task.Run(() => Run(library, runFeed));
@@ -66,6 +71,17 @@ internal sealed class PlayerRecorder
 
     private void Receive(int market, PlayerEvent entry)
     {
+        decimal minimum = Info.Markets[market].TradeMinimum;
+        if (minimum > 0 && entry.Kind == PlayerEventKind.Prints)
+        {
+            var volume = volumes[market];
+            if (Array.Exists(entry.Prints!, print => !volume.Retain(print, minimum)))
+            {
+                var prints = Array.FindAll(entry.Prints!, print => volume.Retain(print, minimum));
+                if (prints.Length == 0) return;
+                entry = entry with { Prints = prints };
+            }
+        }
         lock (ingress)
         {
             if (stopping != null) return;
@@ -102,7 +118,8 @@ internal sealed class PlayerRecorder
     {
         string path = library.NewPath(Info.Id);
         string draft = path + ".partial";
-        var state = new PlayerState(Info.Markets);
+        var state = new PlayerState(Info.Markets, projected: true);
+        var windows = Info.Markets.Select(market => new PlayerDepthWindow(market, Info.DepthPercent!.Value)).ToArray();
         var chunks = new List<PlayerChunkIndex>();
         var gaps = new Gaps(Info.Markets);
         var checkpoint = state.Frame();
@@ -132,13 +149,15 @@ internal sealed class PlayerRecorder
             {
                 while (queue.Reader.TryRead(out var entry))
                 {
-                    int weight = Weight(entry);
-                    Interlocked.Add(ref queuedWeight, -weight);
+                    Interlocked.Add(ref queuedWeight, -Weight(entry));
+                    var recorded = windows[entry.Market].Project(entry, state.Book(entry.Market));
+                    if (recorded == null) continue;
+                    int weight = Weight(recorded);
                     if (events.Count > 0 && (events.Count == ChunkEvents || blockWeight + weight > ChunkWeight ||
                         entry.At - events[0].At >= ChunkTime)) SaveBlock();
-                    state.Apply(entry);
-                    if (gaps.Apply(entry)) Volatile.Write(ref status, gaps.Status());
-                    events.Add(entry);
+                    state.Apply(recorded);
+                    if (gaps.Apply(recorded)) Volatile.Write(ref status, gaps.Status());
+                    events.Add(recorded);
                     blockWeight += weight;
                     Interlocked.Increment(ref written);
                 }

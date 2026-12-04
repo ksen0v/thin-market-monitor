@@ -14,6 +14,7 @@ internal sealed partial class ExchangeApi
         {
             Venue.Bybit => Bybit + $"full_orderbook?category={m.Contract?.Product ?? "spot"}&symbol={symbol}",
             Venue.Binance when m.Contract == null => $"https://data-api.binance.vision/api/v3/depth?symbol={symbol}&limit={source.Depth}",
+            Venue.Aster => (m.Contract == null ? AsterSpot : AsterFutures) + $"depth?symbol={symbol}&limit={source.Depth}",
             _ => DensityUrl(m, source.Depth)
         };
         var root = await Get(address, ct);
@@ -34,6 +35,12 @@ internal sealed partial class PlayerStreams
 {
     private static async Task ConnectBinance(PlayerSocket socket, Market market, string stream, bool depth)
     {
+        if (market.Venue == Venue.Aster)
+        {
+            string asterHost = market.Contract == null ? "wss://sstream.asterdex.com" : "wss://fstream.asterdex.com";
+            await socket.Connect(asterHost + "/stream?streams=" + stream);
+            return;
+        }
         if (market.Venue == Venue.Alpha)
         {
             await socket.Connect("wss://nbstream.binance.com/w3w/wsa/stream/stream");
@@ -67,6 +74,8 @@ internal sealed partial class PlayerStreams
         string symbol = market.StreamSymbol.ToLowerInvariant();
         await using var socket = new PlayerSocket(ct);
         bool alpha = market.Venue == Venue.Alpha;
+        // Aster spot also reports pu; U may skip IDs even when the feed is continuous.
+        bool bridgeWithPrevious = alpha || market.Venue == Venue.Aster;
         await ConnectBinance(socket, market, symbol + (alpha ? "@fulldepth@100ms" : "@depth@100ms"), depth: true);
         // The socket is already subscribed by its URL. Messages continue queuing on it during the REST request.
         var seed = await api.PlayerSeed(source, socket.Token);
@@ -83,24 +92,24 @@ internal sealed partial class PlayerStreams
                 continue;
             var entry = Book(false, row, "b", "a", OptionalTime(row, "T") ?? OptionalTime(row, "E"),
                 RequiredId(row, "u"), RequiredId(row, "U"), MaybeId(row, "pu"));
-            if (!alpha && market.Contract == null)
+            if (!bridgeWithPrevious && market.Contract == null)
             {
                 if (!ApplyRange(entry, last)) continue;
             }
-            else if (!AcceptBinanceLinked(entry, last, bridged, alpha)) continue;
+            else if (!AcceptBinanceLinked(entry, last, bridged, bridgeWithPrevious)) continue;
             last = entry.Sequence!.Value;
             bridged = true;
             sink.Book(entry);
         }
     }
 
-    internal static bool AcceptBinanceLinked(PlayerEvent entry, long last, bool bridged, bool alpha = false)
+    internal static bool AcceptBinanceLinked(PlayerEvent entry, long last, bool bridged, bool bridgeWithPrevious = false)
     {
         if (bridged && entry.Sequence <= last || !bridged && entry.Sequence < last) return false;
         if (entry.Sequence is not { } end || entry.FirstSequence is not { } start || start > end ||
             entry.PreviousSequence is not { } previous)
             throw Missing(last, entry.PreviousSequence ?? entry.FirstSequence);
-        bool matches = bridged ? previous == last : alpha ? previous <= last : start <= last || previous == last;
+        bool matches = bridged ? previous == last : bridgeWithPrevious ? previous <= last : start <= last || previous == last;
         if (!matches) throw Missing(last, previous);
         return true;
     }

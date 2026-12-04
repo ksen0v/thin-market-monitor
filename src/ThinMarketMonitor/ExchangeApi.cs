@@ -25,7 +25,8 @@ internal sealed partial class ExchangeApi(HttpClient http, TimeProvider? timePro
     {
         try
         {
-            return new(source.Venue.Extended() ? await ExtendedMarkets(source, ct) :
+            return new(source.Venue.PlayerOnly() ? await LoadPlayerMarkets(source, ct) :
+                source.Venue.Extended() ? await ExtendedMarkets(source, ct) :
                 source.Segment == Segment.Spot ? await GetMarkets(source.Venue, ct) : await FuturesMarkets(source.Venue, ct));
         }
         catch (Exception ex) when (!ct.IsCancellationRequested && ex is HttpRequestException or JsonException

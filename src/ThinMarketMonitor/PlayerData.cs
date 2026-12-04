@@ -9,7 +9,7 @@ internal enum PlayerEventKind
 internal enum PlayerFeed { Book, Trades, Orders }
 
 internal sealed record PlayerMarket(Market Market, int Depth, PlayerBookMode BookMode, string Detail, string Quantity,
-    string Prints, bool OrderSnapshots = false);
+    string Prints, bool OrderSnapshots = false, decimal TradeMinimum = 0);
 internal readonly record struct PlayerLevel(decimal Price, decimal Size, int? Orders = null);
 internal sealed record PlayerOrder(string Id, BookSide Side, decimal Price, decimal Size);
 internal sealed record PlayerPrint(decimal Price, decimal Size, long ExchangeTime, PlayerSide Side, string? Id = null,
@@ -20,7 +20,8 @@ internal sealed record PlayerEvent(PlayerEventKind Kind, int Market = 0, long At
     PlayerLevel[]? Bids = null, PlayerLevel[]? Asks = null, PlayerPrint[]? Prints = null, string? Note = null,
     PlayerOrder[]? Orders = null, long? CrossSequence = null);
 
-internal sealed record PlayerRecordingInfo(Guid Id, string Asset, DateTimeOffset Started, PlayerMarket[] Markets);
+internal sealed record PlayerRecordingInfo(Guid Id, string Asset, DateTimeOffset Started, PlayerMarket[] Markets,
+    decimal? DepthPercent = null);
 internal sealed record PlayerGap(int Market, PlayerFeed Feed, long From, long To, string Reason);
 internal sealed record PlayerTapeRow(int Market, long At, PlayerPrint Print);
 internal sealed record PlayerBookView(PlayerLevel[] Bids, PlayerLevel[] Asks, string? BookIssue, string? TradeIssue,
@@ -37,6 +38,7 @@ internal sealed class PlayerBook
         Comparer<PlayerLevel>.Create((a, b) => a.Price.CompareTo(b.Price));
     private readonly SortedSet<PlayerLevel> bids = new(Descending);
     private readonly SortedSet<PlayerLevel> asks = new(Ascending);
+    private readonly PlayerBookMode mode;
     private decimal? bidBoundary, askBoundary;
     private PlayerBookView? cached;
     private string? bookIssue = "Ожидание снимка";
@@ -45,9 +47,10 @@ internal sealed class PlayerBook
     private PlayerOrder[]? orders;
     private long ordersAt;
 
-    public PlayerBook(PlayerMarket source)
+    public PlayerBook(PlayerMarket source, bool projected = false)
     {
         Source = source;
+        mode = projected ? PlayerBookMode.FullDepth : source.BookMode;
         if (source.OrderSnapshots) orderIssue = "Ожидание снимка заявок";
     }
 
@@ -55,6 +58,15 @@ internal sealed class PlayerBook
     public bool BookReady => bookIssue == null;
     public IEnumerable<PlayerLevel> Best(BookSide side, int count) =>
         (side == BookSide.Ask ? asks : bids).Take(count);
+    public decimal? BestPrice(BookSide side)
+    {
+        var levels = side == BookSide.Bid ? bids : asks;
+        return levels.Count == 0 ? null : levels.Min.Price;
+    }
+
+    public IEnumerable<PlayerLevel> Between(BookSide side, decimal min, decimal max) => side == BookSide.Bid
+        ? bids.GetViewBetween(new(max, 0), new(min, 0))
+        : asks.GetViewBetween(new(min, 0), new(max, 0));
     public PlayerBookView View() => cached ??= new(bids.ToArray(), asks.ToArray(), bookIssue, tradeIssue,
         bidBoundary, askBoundary, orders, ordersAt, orderIssue);
 
@@ -69,7 +81,7 @@ internal sealed class PlayerBook
         cached = view;
     }
 
-    public void Apply(PlayerEvent entry)
+    public void Apply(PlayerEvent entry, Action<BookSide, PlayerLevel>? changed = null)
     {
         cached = null;
         switch (entry.Kind)
@@ -79,16 +91,16 @@ internal sealed class PlayerBook
                 asks.Clear();
                 bidBoundary = askBoundary = null;
                 bookIssue = null;
-                Update(entry);
-                // Beyond a limited REST seed, unchanged levels are unknown. Still journal every delta.
-                if (Source.BookMode == PlayerBookMode.SeededDepth)
+                Update(entry, null);
+                // Beyond a limited REST seed, unchanged levels are unknown.
+                if (mode == PlayerBookMode.SeededDepth)
                 {
                     if (bids.Count == Source.Depth) bidBoundary = bids.Max.Price;
                     if (asks.Count == Source.Depth) askBoundary = asks.Max.Price;
                 }
                 break;
             case PlayerEventKind.BookDelta when BookReady:
-                Update(entry);
+                Update(entry, changed);
                 break;
             case PlayerEventKind.BookGap:
                 (bookIssue, bidBoundary, askBoundary) = (entry.Note ?? "Разрыв стакана", null, null);
@@ -110,50 +122,70 @@ internal sealed class PlayerBook
         }
     }
 
-    private void Update(PlayerEvent entry)
+    private void Update(PlayerEvent entry, Action<BookSide, PlayerLevel>? changed)
     {
-        foreach (var level in entry.Bids!)
-            if (bidBoundary == null || level.Price >= bidBoundary) Put(bids, level);
-        foreach (var level in entry.Asks!)
-            if (askBoundary == null || level.Price <= askBoundary) Put(asks, level);
-        if (Source.BookMode != PlayerBookMode.TopLevels) return;
-        while (bids.Count > Source.Depth) bids.Remove(bids.Max);
-        while (asks.Count > Source.Depth) asks.Remove(asks.Max);
-    }
+        UpdateSide(bids, BookSide.Bid, entry.Bids!, bidBoundary);
+        UpdateSide(asks, BookSide.Ask, entry.Asks!, askBoundary);
 
-    private static void Put(SortedSet<PlayerLevel> side, PlayerLevel level)
-    {
-        side.Remove(level);
-        if (level.Size > 0) side.Add(level);
+        void UpdateSide(SortedSet<PlayerLevel> levels, BookSide side, PlayerLevel[] updates, decimal? boundary)
+        {
+            foreach (var level in updates)
+            {
+                if (boundary != null && (side == BookSide.Bid ? level.Price < boundary : level.Price > boundary)) continue;
+                bool existed = levels.Remove(level);
+                if (level.Size > 0) levels.Add(level);
+                if (existed || level.Size > 0) changed?.Invoke(side, level);
+            }
+            if (mode != PlayerBookMode.TopLevels) return;
+            while (levels.Count > Source.Depth)
+            {
+                var removed = levels.Max;
+                levels.Remove(removed);
+                changed?.Invoke(side, new(removed.Price, 0));
+            }
+        }
     }
 }
 
-internal sealed class PlayerState(PlayerMarket[] markets)
+internal sealed class PlayerState(PlayerMarket[] markets, bool projected = false)
 {
-    public const int TapeSize = 160;
-    private readonly PlayerBook[] books = markets.Select(m => new PlayerBook(m)).ToArray();
-    private readonly Queue<PlayerTapeRow> tape = new(TapeSize);
+    internal const long TradeWindow = 6_000_000;
+    private const int RecentTradesPerMarket = 512;
+    private readonly PlayerBook[] books = markets.Select(m => new PlayerBook(m, projected)).ToArray();
+    private readonly Queue<LinkedListNode<PlayerTapeRow>>[] marketTrades = markets
+        .Select(_ => new Queue<LinkedListNode<PlayerTapeRow>>()).ToArray();
+    private readonly LinkedList<PlayerTapeRow> tape = new();
 
+    public PlayerBook Book(int market) => books[market];
     public PlayerFrame Frame() => new(books.Select(book => book.View()).ToArray(), tape.Reverse().ToArray());
 
     public void Restore(PlayerFrame frame)
     {
         for (int i = 0; i < books.Length; i++) books[i].Restore(frame.Books[i]);
         tape.Clear();
-        foreach (var row in frame.Tape.Reverse()) tape.Enqueue(row);
+        foreach (var trades in marketTrades) trades.Clear();
+        foreach (var row in frame.Tape.Reverse()) AddTrade(row);
     }
 
     public void Apply(PlayerEvent entry)
     {
+        while (tape.First is { Value: var oldest } && oldest.At <= entry.At - TradeWindow)
+        {
+            marketTrades[oldest.Market].Dequeue();
+            tape.RemoveFirst();
+        }
         if (entry.Kind != PlayerEventKind.Prints)
         {
             books[entry.Market].Apply(entry);
             return;
         }
-        foreach (var print in entry.Prints!)
-        {
-            if (tape.Count == TapeSize) tape.Dequeue();
-            tape.Enqueue(new(entry.Market, entry.At, print));
-        }
+        foreach (var print in entry.Prints!) AddTrade(new(entry.Market, entry.At, print));
+    }
+
+    private void AddTrade(PlayerTapeRow row)
+    {
+        var trades = marketTrades[row.Market];
+        if (trades.Count == RecentTradesPerMarket) tape.Remove(trades.Dequeue());
+        trades.Enqueue(tape.AddLast(row));
     }
 }

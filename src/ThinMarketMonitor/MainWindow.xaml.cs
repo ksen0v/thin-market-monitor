@@ -354,11 +354,12 @@ public partial class MainWindow : Window, IDisposable
             playerWorkspace = true;
             if (playerPanel == null)
             {
-                playerPanel = new(PlayerLibrary.Local, new PlayerStreams(api).Record);
+                playerPanel = new(PlayerLibrary.Local, new PlayerStreams(api).Record, settings, Save);
                 playerPanel.RecordingChanged += UpdatePlayerNavigation;
                 PlayerHost.Content = playerPanel;
             }
             playerPanel.SetCatalogs(catalogs);
+            _ = RefreshPlayerCatalogs();
             RefreshOverview();
             if (CatalogsToRetry().Length > 0) nextRetry = DateTimeOffset.MinValue;
             return;
@@ -717,6 +718,7 @@ public partial class MainWindow : Window, IDisposable
     {
         DrainPriceAlerts();
         _ = PollPriceAlertTrades();
+        _ = RefreshPlayerCatalogs();
         RefreshDensities();
         for (int i = 0; i < 32 && densityMonitor.TryRead(out var level); i++)
             notifications.PublishDensity(level!);

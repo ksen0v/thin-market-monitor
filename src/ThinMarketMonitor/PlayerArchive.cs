@@ -80,8 +80,8 @@ internal sealed class PlayerArchive : IDisposable
                 throw new InvalidDataException("Индекс записи отсутствует");
             stream.Position = indexAt;
             var index = ReadJson<PlayerIndex>(stream.Length - FooterBytes);
-            if (stream.Position != stream.Length - FooterBytes || info.Markets is not { Length: > 0 and <= PlayerRecorder.MaxMarkets }
-                || info.Markets.Any(market => market?.Market == null || market.Depth < 0) ||
+            if (stream.Position != stream.Length - FooterBytes || info.Markets is not { Length: > 0 } || info.DepthPercent is <= 0
+                || info.Markets.Any(market => market?.Market == null || market.Depth < 0 || market.TradeMinimum < 0) ||
                 index.Chunks == null || index.Gaps == null || index.Duration is < 0 or > 90_000_000_000L || index.Events < 0 ||
                 index.Gaps.Any(gap => gap == null || gap.Market < 0 || gap.Market >= info.Markets.Length ||
                     !Enum.IsDefined(gap.Feed) || gap.From < 0 || gap.From > gap.To || gap.To > index.Duration) ||
@@ -192,6 +192,7 @@ internal sealed class PlayerReplay : IDisposable
 {
     private readonly PlayerArchive archive;
     private readonly PlayerState state;
+    private readonly PlayerFrame empty;
     private readonly object access = new();
     private int loaded = -1, next;
     private long position = -1;
@@ -200,7 +201,8 @@ internal sealed class PlayerReplay : IDisposable
     public PlayerReplay(string path)
     {
         archive = new(path);
-        state = new(archive.Entry.Info.Markets);
+        state = new(archive.Entry.Info.Markets, projected: archive.Entry.Info.DepthPercent.HasValue);
+        empty = state.Frame();
     }
 
     public PlayerLibraryEntry Entry => archive.Entry;
@@ -210,18 +212,24 @@ internal sealed class PlayerReplay : IDisposable
         lock (access) return ReadAt(target);
     }
 
+    public IEnumerable<PlayerEvent> PrintsBetween(long after, long through)
+    {
+        lock (access)
+        {
+            int end = FindBlock(through);
+            for (int i = Math.Max(0, FindBlock(after)); i <= end; i++)
+            {
+                var part = i == loaded && chunk != null ? chunk : archive.ReadChunk(i);
+                foreach (var entry in part.Events)
+                    if (entry.Kind == PlayerEventKind.Prints && entry.At > after && entry.At <= through) yield return entry;
+            }
+        }
+    }
+
     private PlayerFrame ReadAt(long target)
     {
         target = Math.Clamp(target, 0, Entry.Index.Duration);
-        var indices = Entry.Index.Chunks;
-        int left = 0, right = indices.Length;
-        while (left < right)
-        {
-            int middle = left + (right - left) / 2;
-            if (indices[middle].At <= target) left = middle + 1;
-            else right = middle;
-        }
-        int block = left - 1;
+        int block = FindBlock(target);
         if (block != loaded || target < position)
         {
             var incoming = block < 0 ? null : archive.ReadChunk(block);
@@ -229,7 +237,16 @@ internal sealed class PlayerReplay : IDisposable
             {
                 while (next < chunk.Events.Length) state.Apply(chunk.Events[next++]);
             }
-            else state.Restore(incoming?.Before ?? new PlayerState(Entry.Info.Markets).Frame());
+            else if (incoming != null && !Entry.Info.DepthPercent.HasValue)
+            {
+                state.Restore(incoming.Before with { Tape = [] });
+                // Older checkpoints shared one tape across all markets.
+                long since = Entry.Index.Chunks[block].At - PlayerState.TradeWindow;
+                for (int previous = Math.Max(0, FindBlock(since)); previous < block; previous++)
+                    foreach (var entry in archive.ReadChunk(previous).Events)
+                        if (entry.Kind == PlayerEventKind.Prints && entry.At > since) state.Apply(entry);
+            }
+            else state.Restore(incoming?.Before ?? empty);
             chunk = incoming;
             (loaded, next) = (block, 0);
         }
@@ -238,6 +255,19 @@ internal sealed class PlayerReplay : IDisposable
                 state.Apply(chunk.Events[next++]);
         position = target;
         return state.Frame();
+    }
+
+    private int FindBlock(long at)
+    {
+        var indices = Entry.Index.Chunks;
+        int left = 0, right = indices.Length;
+        while (left < right)
+        {
+            int middle = left + (right - left) / 2;
+            if (indices[middle].At <= at) left = middle + 1;
+            else right = middle;
+        }
+        return left - 1;
     }
 
     public void Dispose()

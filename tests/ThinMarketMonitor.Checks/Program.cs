@@ -70,7 +70,8 @@ if (args is ["--live"])
     using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(15) };
     var api = new ExchangeApi(http);
     using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(65));
-    var catalogs = await Task.WhenAll(Enum.GetValues<Venue>().Where(v => !v.Extended()).Select(async v => (Venue: v, Catalog: await api.LoadCatalog(v, timeout.Token))));
+    var catalogs = await Task.WhenAll(MarketSource.All.Where(s => s.Segment == Segment.Spot && !s.Venue.Extended())
+        .Select(async s => (Venue: s.Venue, Catalog: await api.LoadCatalog(s, timeout.Token))));
     var probes = new List<Market>();
     bool pass = true;
     foreach (var (venue, catalog) in catalogs)

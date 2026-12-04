@@ -5,11 +5,11 @@ using System.Windows.Input;
 
 namespace ThinMarketMonitor;
 
-internal enum Venue { Binance, Bybit, Okx, Bitget, Mexc, KuCoin, Gate, Alpha, Htx, Kraken, Weex, Lighter, Hyperliquid }
+internal enum Venue { Binance, Bybit, Okx, Bitget, Mexc, KuCoin, Gate, Alpha, Htx, Kraken, Weex, Lighter, Hyperliquid, Aster, BitMart }
 internal enum Segment { Spot, Futures }
 internal readonly record struct MarketSource(Venue Venue, Segment Segment = Segment.Spot)
 {
-    public static MarketSource[] All { get; } = Enum.GetValues<Venue>().SelectMany(v =>
+    public static MarketSource[] All { get; } = Enum.GetValues<Venue>().Where(v => !v.PlayerOnly()).SelectMany(v =>
         v == Venue.Alpha ? new[] { new MarketSource(v) } : [new(v), new(v, Segment.Futures)]).ToArray();
     public string Label => Venue == Venue.Alpha ? Venue.Label() : $"{Venue.Label()} · {Segment}";
     public override string ToString() => Label;
@@ -26,6 +26,7 @@ internal static class Venues
         Venue.Alpha => "Binance Alpha", Venue.Htx => "HTX", Venue.Weex => "WEEX", _ => venue.ToString()
     };
     public static bool Extended(this Venue venue) => venue is Venue.Htx or Venue.Kraken or Venue.Weex or Venue.Lighter or Venue.Hyperliquid;
+    public static bool PlayerOnly(this Venue venue) => venue is Venue.Aster or Venue.BitMart;
 }
 
 internal sealed record MarketIdentifiers(string? Rest = null, string? Stream = null, string? ListingAsset = null,
@@ -105,6 +106,9 @@ internal sealed class Settings
     public bool Overview { get; set; }
     public bool DensityWorkspace { get; set; }
     public DensityOptions Densities { get; set; } = new();
+    public decimal PlayerDepthPercent { get; set; } = PlayerDepthWindow.DefaultPercent;
+    public Dictionary<string, decimal> PlayerTradeMinimums { get; set; } = new(StringComparer.Ordinal);
+    public Dictionary<string, PlayerLadderSettings> PlayerLadders { get; set; } = new(StringComparer.Ordinal);
     public bool OverviewDrawer { get; set; } = true;
     public double OverviewDrawerWidth { get; set; } = 390;
     public MarketSource OverviewSource { get; set; } = new(Venue.KuCoin);
@@ -229,6 +233,9 @@ internal sealed class Settings
     {
         var settings = JsonSerializer.Deserialize<Settings>(json) ?? new();
         (settings.Densities ??= new()).Normalize();
+        if (settings.PlayerDepthPercent <= 0m) settings.PlayerDepthPercent = PlayerDepthWindow.DefaultPercent;
+        settings.PlayerTradeMinimums ??= new(StringComparer.Ordinal);
+        settings.PlayerLadders ??= new(StringComparer.Ordinal);
         settings.Rules ??= new();
         settings.FuturesRules ??= [];
         settings.OverviewSpotRules ??= [];

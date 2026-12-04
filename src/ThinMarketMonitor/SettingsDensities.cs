@@ -22,7 +22,7 @@ internal sealed partial class SettingsPanel
         AddOption("Исключать акции и фонды (ETF)", options.HideStocksAndFunds, value => options.HideStocksAndFunds = value);
         AddDiagnostic(panel, "Мигание определяется по повторному исчезновению уровня. Зеркальные уровни — три и более пары близких по сумме уровней по обе стороны спреда.");
 
-        var venues = Enum.GetValues<Venue>();
+        var venues = MarketSource.All.Select(source => source.Venue).Distinct().ToArray();
         var exchange = new ComboBox { ItemsSource = venues.Select(v => v.Label()).ToArray(), Margin = new Thickness(0, 9, 0, 0) };
         panel.Children.Add(DensityRuleEditor.Field("Биржа", exchange));
         var markets = new WrapPanel();
