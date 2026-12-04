@@ -3,7 +3,6 @@ using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
-using System.Windows.Documents;
 using System.Windows.Input;
 using System.Windows.Media;
 
@@ -11,27 +10,27 @@ namespace ThinMarketMonitor;
 
 internal sealed class PlayerLadder : DockPanel
 {
+    private const string DragFormat = "ThinMarketMonitor.PlayerLadder";
     private readonly PlayerMarket market;
     private readonly DateTimeOffset started;
     private readonly PlayerVolume volume;
     private readonly PlayerLadderPlot plot;
-    private readonly ScrollBar depth = new() { Orientation = Orientation.Vertical, SmallChange = 4, Width = 11 };
-    private readonly TextBlock status, volumeColumn, simulationStatus;
+    private readonly Border header, simulationOverlay;
+    private readonly TextBlock simulationStatus;
+    private readonly Button scale, cancel;
     private readonly Button? orders;
-    private readonly Button cancel;
-    private readonly CheckBox simulate = new() { Content = "Симуляция", VerticalAlignment = VerticalAlignment.Center };
-    private readonly TextBox size;
-    private readonly TextBlock sizeUnit;
-    private readonly Action<PlayerLadderSettings> save;
+    private readonly Action<PlayerSetting, PlayerLadderSettings, PlayerSettingScope> save;
     private readonly Action<PlayerSimAction, decimal, decimal> enter;
     private PlayerBookView? view;
     private IEnumerable<PlayerTapeRow> tape = [];
     private long position;
     private PlayerLadderSettings options;
+    private Point? dragOrigin;
+    private Point? panOrigin;
 
-    public PlayerLadder(PlayerMarket source, DateTimeOffset started, PlayerLadderSettings settings,
-        Action<PlayerLadderSettings> save, Action pause, Action close,
-        Action<PlayerSimAction, decimal, decimal> enter, Action cancelOrder)
+    public PlayerLadder(PlayerMarket source, DateTimeOffset started, decimal? tick, PlayerLadderSettings settings, PlayerGap[] tapeGaps,
+        Action<PlayerSetting, PlayerLadderSettings, PlayerSettingScope> save, Action pause, Action close,
+        Action<PlayerSimAction, decimal, decimal> enter, Action cancelOrder, Action<PlayerLadder, PlayerLadder, bool> reorder)
     {
         market = source;
         this.started = started;
@@ -39,203 +38,267 @@ internal sealed class PlayerLadder : DockPanel
         this.enter = enter;
         volume = new(source);
         options = settings.Normalize();
-        if (options.TradeMinimumUnit is { } unit && unit != volume.FilterUnit)
-            options = options with { TradeMinimum = 0, LevelMinimum = 0, TradeMinimumUnit = volume.FilterUnit };
-        Width = options.Width ?? 282;
-        Margin = new(0, 0, 1, 0);
         Background = Terminal.Brush("Plot");
-        plot = new(source, options);
-        var symbol = new TextBlock { Text = source.Market.Ticker, FontWeight = FontWeights.SemiBold, FontSize = 13,
-            VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis };
+        ClipToBounds = true;
+        plot = new(source, tick, options, tapeGaps);
         var title = new DockPanel();
         var dismiss = ToolButton("×", $"Закрыть стакан {source.Market.Label}");
         SetDock(dismiss, Dock.Right);
         dismiss.Click += (_, _) => close();
         title.Children.Add(dismiss);
-        var settingsButton = ToolButton("⚙", $"Настройки стакана {source.Market.Label}");
-        SetDock(settingsButton, Dock.Right);
-        settingsButton.Click += (_, _) => EditSettings(settingsButton);
-        title.Children.Add(settingsButton);
+        var gear = ToolButton("⚙", $"Настройки стакана {source.Market.Label}");
+        SetDock(gear, Dock.Right);
+        gear.Click += (_, _) => EditSettings();
+        title.Children.Add(gear);
+        scale = ToolButton("", "Сжатие стакана", 34);
+        SetDock(scale, Dock.Right);
+        title.Children.Add(scale);
+        UpdateScaleChoices();
+        scale.Click += (_, _) => { if (scale.ContextMenu is { } menu) menu.IsOpen = true; };
         if (source.OrderSnapshots)
         {
-            orders = ToolButton("Заявки", "Отдельные заявки");
+            orders = ToolButton("≡", "Отдельные заявки");
             SetDock(orders, Dock.Right);
             orders.Click += (_, _) => { pause(); ShowOrders(); };
             title.Children.Add(orders);
         }
-        title.Children.Add(new Border { Child = Terminal.VenueLogo(source.Market.Venue, 16), Margin = new(0, 0, 6, 0),
+        var identity = new DockPanel { Background = Brushes.Transparent, Cursor = Cursors.SizeAll };
+        identity.Children.Add(new Border { Child = Terminal.VenueLogo(source.Market.Venue, 13), Margin = new(0, 0, 4, 0),
             VerticalAlignment = VerticalAlignment.Center });
-        title.Children.Add(symbol);
-
-        var header = new StackPanel();
-        header.Children.Add(title);
-        header.Children.Add(new TextBlock { Text = source.Market.Source.Label, Foreground = Terminal.Brush("Muted"),
-            Margin = new(0, 3, 0, 0), FontSize = 11 });
-        status = new() { Foreground = Terminal.Brush("Muted"), FontSize = 10, TextTrimming = TextTrimming.CharacterEllipsis,
-            Margin = new(0, 3, 0, 1), MinHeight = 14 };
-        header.Children.Add(status);
-        var controls = new DockPanel { LastChildFill = false, Margin = new(0, 3, 0, 0) };
-        var group = new ComboBox { ItemsSource = PlayerLadderSettings.Groups.Select(value => $"{value}×").ToArray(),
-            SelectedIndex = Array.IndexOf(PlayerLadderSettings.Groups, options.Group), Width = 59, MinHeight = 25,
-            ToolTip = "Объединить соседние ценовые уровни с каждой стороны", Margin = new(0, 0, 7, 0) };
-        AutomationProperties.SetName(group, "Сжатие стакана");
-        group.SelectionChanged += (_, _) =>
+        var product = new TextBlock { Text = source.Market.Contract == null ? "S" : "F", Foreground = Terminal.Brush("Muted"),
+            FontSize = 9, VerticalAlignment = VerticalAlignment.Center, Margin = new(0, 0, 4, 0) };
+        identity.Children.Add(product);
+        identity.Children.Add(new TextBlock { Text = source.Market.Ticker, FontWeight = FontWeights.SemiBold, FontSize = 12,
+            VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis });
+        identity.MouseLeftButtonDown += (_, e) => { dragOrigin = e.GetPosition(identity); identity.CaptureMouse(); };
+        identity.MouseLeftButtonUp += (_, _) => { dragOrigin = null; identity.ReleaseMouseCapture(); };
+        identity.LostMouseCapture += (_, _) => dragOrigin = null;
+        identity.MouseMove += (_, e) =>
         {
-            if (group.SelectedIndex < 0) return;
-            depth.Value = 0;
-            ApplyOptions(options with { Group = PlayerLadderSettings.Groups[group.SelectedIndex] });
+            if (e.LeftButton != MouseButtonState.Pressed || dragOrigin is not { } from) return;
+            Vector moved = e.GetPosition(identity) - from;
+            if (Math.Abs(moved.X) < SystemParameters.MinimumHorizontalDragDistance &&
+                Math.Abs(moved.Y) < SystemParameters.MinimumVerticalDragDistance) return;
+            dragOrigin = null;
+            identity.ReleaseMouseCapture();
+            DragDrop.DoDragDrop(identity, new DataObject(DragFormat, this), DragDropEffects.Move);
         };
-        controls.Children.Add(group);
-        simulate.ToolTip = "Ask: ЛКМ — лонг по рынку, ПКМ — лимит продажи. Bid: ЛКМ — лимит покупки, ПКМ — шорт по рынку.";
-        controls.Children.Add(simulate);
-        size = new() { Text = volume.CanShowDollars ? "100" : "1", Width = 51, MinHeight = 25, Margin = new(5, 0, 0, 0),
-            Visibility = Visibility.Collapsed, ToolTip = "Размер учебной сделки" };
-        AutomationProperties.SetName(size, "Размер учебной сделки");
-        controls.Children.Add(size);
-        sizeUnit = new() { Text = volume.FilterUnit, Foreground = Terminal.Brush("Muted"), Margin = new(4, 0, 0, 0),
-            FontSize = 10, VerticalAlignment = VerticalAlignment.Center, Visibility = Visibility.Collapsed };
-        controls.Children.Add(sizeUnit);
-        simulate.Checked += (_, _) => size.Visibility = sizeUnit.Visibility = Visibility.Visible;
-        simulate.Unchecked += (_, _) => size.Visibility = sizeUnit.Visibility = Visibility.Collapsed;
-        header.Children.Add(controls);
-        var cap = new Border { Child = header, Padding = new(8, 5, 8, 5), Background = Terminal.Brush("Surface"),
-            BorderBrush = Terminal.Brush("Outline"), BorderThickness = new(0, 0, 1, 1) };
-        SetDock(cap, Dock.Top);
-        Children.Add(cap);
+        title.Children.Add(identity);
+        header = new() { Child = title, Padding = new(4, 2, 2, 2), Background = Terminal.Brush("Surface"),
+            BorderBrush = Terminal.Brush("Outline"), BorderThickness = new(0, 0, 0, 1),
+            ToolTip = HeaderHint() };
+        SetDock(header, Dock.Top);
+        Children.Add(header);
+        SizeChanged += (_, _) =>
+        {
+            double buttonWidth = Math.Clamp(ActualWidth * .30, 7, 17);
+            dismiss.Width = gear.Width = buttonWidth;
+            scale.Visibility = ActualWidth >= 120 ? Visibility.Visible : Visibility.Collapsed;
+            product.Visibility = ActualWidth >= 80 ? Visibility.Visible : Visibility.Collapsed;
+            if (orders != null) orders.Visibility = ActualWidth >= 95 ? Visibility.Visible : Visibility.Collapsed;
+        };
+        AllowDrop = true;
+        DragOver += (_, e) =>
+        {
+            if (e.Data.GetData(DragFormat) is not PlayerLadder from || ReferenceEquals(from, this)) return;
+            e.Effects = DragDropEffects.Move;
+            e.Handled = true;
+            header.Background = Terminal.Brush("AccentSurface");
+        };
+        DragLeave += (_, _) => header.Background = Terminal.Brush("Surface");
+        Drop += (_, e) =>
+        {
+            header.Background = Terminal.Brush("Surface");
+            if (e.Data.GetData(DragFormat) is not PlayerLadder from || ReferenceEquals(from, this)) return;
+            e.Handled = true;
+            reorder(from, this, e.GetPosition(this).X >= ActualWidth / 2);
+        };
 
-        var footer = new DockPanel { Background = Terminal.Brush("Surface"), Margin = new(0, 1, 1, 0) };
-        simulationStatus = new() { FontSize = 10, Margin = new(7, 4, 3, 4), TextTrimming = TextTrimming.CharacterEllipsis };
-        cancel = ToolButton("Снять", "Снять учебную лимитную заявку");
+        var body = new Grid();
+        AutomationProperties.SetName(plot, $"Стакан {source.Market.Label}");
+        body.Children.Add(plot);
+        var simulation = new DockPanel { Background = Terminal.Brush("Surface") };
+        simulationStatus = new() { FontSize = 10, Margin = new(5, 3, 5, 3), TextTrimming = TextTrimming.CharacterEllipsis };
+        cancel = ToolButton("×", "Снять учебную лимитную заявку");
         SetDock(cancel, Dock.Right);
         cancel.Click += (_, _) => cancelOrder();
-        footer.Children.Add(cancel);
-        footer.Children.Add(simulationStatus);
-        footer.Visibility = Visibility.Collapsed;
-        simulate.Checked += (_, _) => footer.Visibility = Visibility.Visible;
-        simulate.Unchecked += (_, _) => footer.Visibility = string.IsNullOrEmpty(simulationStatus.Text) ? Visibility.Collapsed : Visibility.Visible;
-        SetDock(footer, Dock.Bottom);
-        Children.Add(footer);
+        simulation.Children.Add(cancel);
+        simulation.Children.Add(simulationStatus);
+        simulationOverlay = new() { Child = simulation, Background = Terminal.Brush("Surface"), BorderBrush = Terminal.Brush("Outline"),
+            BorderThickness = new(0, 1, 1, 0), HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Bottom,
+            Visibility = Visibility.Collapsed };
+        body.Children.Add(simulationOverlay);
+        Children.Add(body);
 
-        var resize = new Thumb { Width = 5, Background = Terminal.Brush("Outline"), Cursor = Cursors.SizeWE,
-            ToolTip = "Перетащите для изменения ширины стакана" };
-        SetDock(resize, Dock.Right);
-        resize.DragDelta += (_, e) => Width = Math.Clamp(Width + e.HorizontalChange, 227, 560);
-        resize.DragCompleted += (_, _) => ApplyOptions(options with { Width = Width });
-        resize.MouseDoubleClick += (_, _) =>
-        {
-            ApplyOptions(options with { Width = null });
-            Width = 282;
-        };
-        Children.Add(resize);
-        AutomationProperties.SetName(depth, $"Глубина {source.Market.Label}");
-        SetDock(depth, Dock.Right);
-        Children.Add(depth);
-        var columns = new Grid { Margin = new(0, 4, 0, 4) };
-        foreach (double part in new[] { .43, .30, .27 }) columns.ColumnDefinitions.Add(new() { Width = new(part, GridUnitType.Star) });
-        Caption("Сделки", 0);
-        volumeColumn = Caption("", 1);
-        Caption($"Цена {source.Market.Quote}", 2);
-        UpdateVolumeColumn();
-        SetDock(columns, Dock.Top);
-        Children.Add(columns);
-        AutomationProperties.SetName(plot, $"Стакан и сделки {source.Market.Label}");
-        Children.Add(plot);
-        plot.SizeChanged += (_, _) => UpdateDepth();
         plot.MouseWheel += (_, e) =>
         {
-            if (!depth.IsEnabled) return;
-            depth.Value -= Math.Sign(e.Delta) * 4;
+            plot.Pan(Math.Sign(e.Delta) * options.ScrollRows);
             e.Handled = true;
         };
         plot.MouseDown += (_, e) =>
         {
-            if (simulate.IsChecked != true)
+            var point = e.GetPosition(plot);
+            plot.Focus();
+            if (e.ChangedButton == MouseButton.Middle || e.ChangedButton == MouseButton.Left && plot.OverTape(point))
             {
-                if (e.ClickCount == 2 && e.ChangedButton == MouseButton.Left) depth.Value = 0;
-                return;
+                if (e.ClickCount == 2) plot.CenterBook();
+                else { panOrigin = point; plot.CaptureMouse(); }
+                e.Handled = true;
             }
-            if (e.ClickCount == 1) e.Handled = TrySimulateAt(e.GetPosition(plot), e.ChangedButton);
+            else if (e.ClickCount == 1) e.Handled = TrySimulateAt(point, e.ChangedButton);
         };
-        depth.ValueChanged += (_, _) => { plot.Offset = (int)depth.Value; plot.InvalidateVisual(); };
+        plot.MouseUp += (_, _) =>
+        {
+            if (panOrigin == null) return;
+            panOrigin = null;
+            plot.ReleaseMouseCapture();
+        };
+        plot.LostMouseCapture += (_, _) => panOrigin = null;
         plot.MouseMove += (_, e) =>
         {
             var point = e.GetPosition(plot);
+            if (panOrigin is { } origin)
+            {
+                int rows = (int)((point.Y - origin.Y) / PlayerLadderPlot.RowHeight);
+                if (rows != 0)
+                {
+                    plot.Pan(rows);
+                    panOrigin = new(origin.X, origin.Y + rows * PlayerLadderPlot.RowHeight);
+                }
+                return;
+            }
+            plot.Cursor = plot.OverTape(point) ? Cursors.ScrollNS : Cursors.Arrow;
             string? hint = plot.TradeAt(point) is { } print ? TradeDetail(print) :
-                plot.LevelAt(point) is { } row ? LevelDetail(row.Side, row.Level) : null;
+                plot.LevelAt(point) is { } row ? LevelDetail(row) : view?.BookIssue;
             if (!Equals(hint, plot.ToolTip)) plot.ToolTip = hint;
         };
-
-        TextBlock Caption(string label, int column)
+        plot.KeyDown += (_, e) =>
         {
-            var text = new TextBlock { Text = label, FontSize = 10, Foreground = Terminal.Brush("Muted"),
-                Margin = new(6, 0, 3, 0), TextTrimming = TextTrimming.CharacterEllipsis,
-                TextAlignment = column == 0 ? TextAlignment.Left : TextAlignment.Right };
-            Grid.SetColumn(text, column);
-            columns.Children.Add(text);
-            return text;
-        }
+            switch (e.Key)
+            {
+                case Key.Home: plot.CenterBook(); break;
+                case Key.Up: plot.Pan(options.ScrollRows); break;
+                case Key.Down: plot.Pan(-options.ScrollRows); break;
+                case Key.PageUp: plot.Pan(plot.VisibleRows - 1); break;
+                case Key.PageDown: plot.Pan(1 - plot.VisibleRows); break;
+                default: return;
+            }
+            e.Handled = true;
+        };
+        UpdateScale();
     }
 
-    private static Button ToolButton(string text, string label)
+    private static Button ToolButton(string text, string label, double width = 17)
     {
-        var button = new Button { Content = text, Padding = new(5, 1, 5, 1), Margin = new(4, 0, 0, 0), ToolTip = label, MinHeight = 24 };
+        var button = new Button { Content = text, Padding = new(0), Width = width, MinHeight = 19,
+            Margin = new(2, 0, 0, 0), ToolTip = label, FontSize = 10,
+            BorderThickness = new(0), Background = Brushes.Transparent };
         AutomationProperties.SetName(button, label);
         return button;
     }
 
     internal int VisiblePrintCount => plot.VisiblePrintCount;
-    internal void Fit(double width) => Width = options.Width ?? width;
 
     internal bool TrySimulateAt(Point point, MouseButton button)
     {
-        if (simulate.IsChecked != true || button is not (MouseButton.Left or MouseButton.Right) ||
-            plot.LevelAt(point) is not { } row) return false;
-        if (!PlayerPanel.TryAmount(size.Text, out decimal amount) || amount <= 0)
+        if (button is not (MouseButton.Left or MouseButton.Right) || plot.LevelAt(point) is not { } row) return false;
+        PlayerAmountUnit unit = volume.Unit(options.OrderUnit);
+        if (unit == PlayerAmountUnit.Dollars && !volume.CanShowDollars)
         {
-            ShowSimulationMessage("Введите объём больше нуля.");
-            size.Focus();
+            ShowSimulationMessage("Для рынка доступен рабочий объём в монетах или контрактах.");
+            return true;
         }
-        else enter(PlayerSimAction.FromClick(row.Side, button == MouseButton.Right), row.Level.Near, amount);
+        decimal amount = unit == PlayerAmountUnit.Dollars ? options.OrderDollars : options.OrderCoins;
+        enter(PlayerSimAction.FromClick(row.Side, button == MouseButton.Right) with { Unit = unit }, row.Limit, amount);
         return true;
     }
 
     public void Show(PlayerBookView next, IEnumerable<PlayerTapeRow> prints, long at, PlayerSimMark? mark)
     {
-        tape = prints;
-        position = at;
+        (tape, position) = (prints, at);
         if (!ReferenceEquals(view, next))
         {
             view = next;
-            plot.View = next;
-            status.Text = next.BookIssue ?? (next.TradeIssue != null ? "Разрыв ленты сделок" : $"L2  {next.Bids.Length} bid / {next.Asks.Length} ask");
-            status.Foreground = Terminal.Brush(next.BookIssue != null || next.TradeIssue != null ? "Falling" : "Muted");
-            status.ToolTip = string.Join("\n", new[] { market.Detail, next.BookIssue, next.TradeIssue, next.OrderIssue }.Where(s => s != null));
+            header.ToolTip = HeaderHint();
+            header.BorderBrush = Terminal.Brush(next.BookIssue != null || next.TradeIssue != null ? "Falling" : "Outline");
             if (orders != null)
             {
                 orders.IsEnabled = next.Orders != null;
                 orders.ToolTip = next.OrderIssue ?? $"Снимок заявок в {PlayerPanel.ElapsedLabel(next.OrdersAt)}";
                 ToolTipService.SetShowOnDisabled(orders, true);
             }
-            UpdateDepth();
         }
+        plot.ShowBook(next, options);
+        UpdateScale();
         UpdateTape();
         ShowSimulation(mark);
     }
 
+    public void RefreshPreferences(PlayerLadderSettings next)
+    {
+        if (next == options) return;
+        options = next;
+        plot.ShowBook(view, options);
+        UpdateScaleChoices();
+        UpdateScale();
+        UpdateTape();
+    }
+
+    private void UpdateScale()
+    {
+        scale.Content = options.Aggregation == PlayerAggregation.Ticks ? $"{options.Group}×" : $"{Number(options.Percent)}%";
+        scale.ToolTip = plot.Step > 0 ? $"Шаг цены {Number(plot.Step)} {market.Market.Quote}" : "Сжатие стакана";
+    }
+
+    private void UpdateScaleChoices()
+    {
+        var menu = new ContextMenu { Placement = PlacementMode.Bottom, PlacementTarget = scale, MaxHeight = 420 };
+        bool percent = options.Aggregation == PlayerAggregation.Percent;
+        AddChoices(menu.Items, percent);
+        var alternate = new MenuItem { Header = percent ? "Кратность ×" : "Шаг в процентах" };
+        AddChoices(alternate.Items, !percent);
+        menu.Items.Add(new Separator());
+        menu.Items.Add(alternate);
+        scale.ContextMenu = menu;
+
+        void AddChoices(ItemCollection items, bool asPercent)
+        {
+            var mode = asPercent ? PlayerAggregation.Percent : PlayerAggregation.Ticks;
+            var presets = asPercent ? options.PercentPresets : options.TickPresets;
+            if (!PlayerLadderSettings.TryPresets(presets, asPercent ? PlayerLadderSettings.IsPercentPreset :
+                PlayerLadderSettings.IsTickPreset, out var values)) return;
+            foreach (decimal value in values)
+            {
+                var item = new MenuItem { Header = $"{Number(value)}{(asPercent ? "%" : "×")}" };
+                item.Click += (_, _) =>
+                {
+                    if (options.Aggregation != mode)
+                        save(PlayerSetting.Aggregation, options with { Aggregation = mode }, PlayerSettingScope.Instrument);
+                    if (asPercent) save(PlayerSetting.Percent, options with { Percent = value }, PlayerSettingScope.Instrument);
+                    else save(PlayerSetting.Group, options with { Group = (int)value }, PlayerSettingScope.Instrument);
+                };
+                items.Add(item);
+            }
+        }
+    }
+
+    private string HeaderHint() => string.Join("\n", new[] { market.Market.Label, market.Detail, market.Prints,
+        view?.BookIssue, view?.TradeIssue, view?.OrderIssue }.Where(value => value != null));
+
     private void UpdateTape()
     {
         plot.ShowTrades(tape, position);
-        plot.InvalidateVisual();
     }
 
     internal void ShowSimulation(PlayerSimMark? mark)
     {
+        if (Equals(plot.Mark, mark)) return;
         plot.Mark = mark;
         simulationStatus.Text = mark?.Text ?? "";
         simulationStatus.ToolTip = mark?.Detail;
         simulationStatus.Foreground = Terminal.Brush(mark?.Side == PlayerSide.Buy ? "Rising" : "Falling");
         cancel.Visibility = mark?.Pending == true ? Visibility.Visible : Visibility.Collapsed;
-        ((UIElement)simulationStatus.Parent).Visibility = mark != null || simulate.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
+        simulationOverlay.Visibility = mark == null ? Visibility.Collapsed : Visibility.Visible;
         plot.InvalidateVisual();
     }
 
@@ -244,44 +307,34 @@ internal sealed class PlayerLadder : DockPanel
         simulationStatus.Text = message;
         simulationStatus.ToolTip = message;
         simulationStatus.Foreground = Terminal.Brush("Falling");
+        cancel.Visibility = plot.Mark?.Pending == true ? Visibility.Visible : Visibility.Collapsed;
+        simulationOverlay.Visibility = Visibility.Visible;
     }
 
-    private void UpdateDepth()
+    private string LevelDetail(PlayerLadderPlot.PriceHit row)
     {
-        if (view == null) return;
-        depth.Maximum = Math.Max(0, plot.RowCount - plot.VisibleRows);
-        depth.ViewportSize = plot.VisibleRows;
-        depth.LargeChange = plot.VisibleRows;
-        depth.IsEnabled = depth.Maximum > 0;
+        string range = Number(row.Lower);
+        if (plot.Step <= decimal.MaxValue - row.Lower) range += $"–{Number(row.Lower + plot.Step)}";
+        string detail = $"{row.Side}  {range} {market.Market.Quote}";
+        if (row.Volume.Levels > 0)
+        {
+            detail += $"\n{Precise(row.Volume.Coins)} {volume.CoinUnit}";
+            if (volume.CanShowDollars) detail += $" · {Precise(row.Volume.Dollars)} $";
+            if (row.Volume.Orders is { } count) detail += $"\nЗаявок {count}";
+        }
+        return detail + (row.Side == BookSide.Ask ? "\nЛКМ · лонг по рынку   ПКМ · лимитная продажа" :
+            "\nЛКМ · лимитная покупка   ПКМ · шорт по рынку");
     }
 
-    private void ApplyOptions(PlayerLadderSettings next)
+    private string TradeDetail(PlayerTapeSeries.Tick tick)
     {
-        options = next.Normalize();
-        plot.Options = options;
-        UpdateDepth();
-        UpdateVolumeColumn();
-        UpdateTape();
-        save(options);
-    }
-
-    private void UpdateVolumeColumn() => volumeColumn.Text = $"Объём {(options.Dollars && volume.CanShowDollars ? "$" : volume.CoinUnit)}";
-
-    private string LevelDetail(BookSide side, PlayerLadderPlot.Level level)
-    {
-        string prices = level.Far == level.Near ? Number(level.Near) : $"{Number(Math.Min(level.Near, level.Far))}–{Number(Math.Max(level.Near, level.Far))}";
-        string detail = $"{side}  {prices} {market.Market.Quote}\nОбъём {Precise(level.Coins)} {volume.CoinUnit}";
-        if (volume.CanShowDollars) detail += $"\n{Precise(level.Dollars)} $";
-        if (level.Orders is { } count) detail += $"\nЗаявок {count}";
-        return detail;
-    }
-
-    private string TradeDetail(PlayerTapeRow row)
-    {
+        var row = tick.Row;
         var trade = row.Print;
         string side = trade.Side == PlayerSide.Buy ? "Покупка" : trade.Side == PlayerSide.Sell ? "Продажа" : "Сторона неизвестна";
         string detail = $"{side} {Precise(volume.Coins(trade.Price, trade.Size))} {volume.CoinUnit} по {Number(trade.Price)} {market.Market.Quote}";
         if (volume.CanShowDollars) detail += $"\n{Precise(volume.Dollars(trade.Price, trade.Size))} $";
+        if (tick.Count > 1)
+            detail += $"\nСделок {tick.Count} · ступеней исполнения {tick.Levels} · {Number(tick.Low)}–{Number(tick.High)}";
         detail += $"\nВ записи {PlayerPanel.ElapsedLabel(row.At)} · получено {started.AddTicks(row.At * 10).ToLocalTime():HH:mm:ss.fff}";
         if (trade.ExchangeTime is > 0 and <= 253402300799999999)
             detail += $"\nВремя биржи {DateTimeOffset.UnixEpoch.AddTicks(trade.ExchangeTime * 10).ToLocalTime():HH:mm:ss.ffffff}";
@@ -293,77 +346,19 @@ internal sealed class PlayerLadder : DockPanel
         return detail;
     }
 
-    private void EditSettings(Button anchor)
+    private void EditSettings()
     {
-        var popup = new Popup { Placement = PlacementMode.Bottom, PlacementTarget = anchor, StaysOpen = false, AllowsTransparency = true };
-        var form = new StackPanel { Width = 298, Margin = new(12) };
-        form.Children.Add(new TextBlock { Text = market.Market.Label, FontWeight = FontWeights.SemiBold,
-            TextTrimming = TextTrimming.CharacterEllipsis, Margin = new(0, 0, 0, 9) });
-        var units = new ComboBox { ItemsSource = volume.CanShowDollars ? new[] { $"Монеты ({volume.CoinUnit})", "Доллары ($)" } :
-            new[] { volume.CoinUnit }, SelectedIndex = options.Dollars && volume.CanShowDollars ? 1 : 0 };
-        Row("Единицы объёма", units);
-        if (!volume.CanShowDollars)
-            units.ToolTip = "Для этого источника нет подтверждённого пересчёта объёма в доллары.";
-        var minimum = Field($"Сделки от, {volume.FilterUnit}", options.TradeMinimum);
-        if (market.TradeMinimum > 0)
-            minimum.ToolTip = $"В сессии сохранены сделки от {PlayerPanel.AmountLabel(market.TradeMinimum)} {volume.FilterUnit}.";
-        var full = Field("Полная полоса, $", options.FullCell, volume.CanShowDollars);
-        var first = Field("Объём 1 от, $", options.VolumeOne, volume.CanShowDollars, PlayerLadderPlot.TierOne);
-        var second = Field("Объём 2 от, $", options.VolumeTwo, volume.CanShowDollars, PlayerLadderPlot.TierTwo);
-        var level = Field($"Объём в стакане от, {volume.FilterUnit}", options.LevelMinimum);
-        level.ToolTip = "На строках с меньшим объёмом остаётся цена. Ноль показывает все объёмы.";
-        var error = new TextBlock { Foreground = Terminal.Brush("Falling"), TextWrapping = TextWrapping.Wrap, Visibility = Visibility.Collapsed };
-        form.Children.Add(error);
-        var apply = new Button { Content = "Применить", HorizontalAlignment = HorizontalAlignment.Right, Margin = new(0, 6, 0, 0) };
-        form.Children.Add(apply);
-        apply.Click += (_, _) => Apply();
-        form.PreviewKeyDown += (_, e) =>
-        {
-            if (e.Key == Key.Escape) { popup.IsOpen = false; e.Handled = true; }
-            if (e.Key == Key.Enter && Keyboard.FocusedElement is TextBox) { Apply(); e.Handled = true; }
-        };
-        popup.Child = new Border { Child = form, Background = Terminal.Brush("Surface"), BorderBrush = Terminal.Brush("Outline"),
-            BorderThickness = new(1) };
-        form.SetValue(TextElement.ForegroundProperty, Terminal.Brush("Text"));
-        form.SetValue(TextElement.FontFamilyProperty, Application.Current.FindResource("TerminalFont"));
-        popup.IsOpen = true;
-
-        TextBox Field(string label, decimal value, bool enabled = true, Brush? accent = null)
-        {
-            var input = new TextBox { Text = PlayerPanel.AmountLabel(value), IsEnabled = enabled };
-            Row(label, input, accent);
-            return input;
-        }
-
-        void Row(string label, Control input, Brush? accent = null)
-        {
-            var row = new DockPanel { Margin = new(0, 0, 0, 6) };
-            input.Width = 108;
-            input.MinHeight = 26;
-            input.Margin = new(8, 0, 0, 0);
-            AutomationProperties.SetName(input, label);
-            SetDock(input, Dock.Right);
-            row.Children.Add(input);
-            row.Children.Add(new TextBlock { Text = label, Foreground = accent ?? Terminal.Brush("Text"),
-                VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis });
-            form.Children.Add(row);
-        }
-
-        void Apply()
-        {
-            if (!PlayerPanel.TryAmount(minimum.Text, out decimal min) || !PlayerPanel.TryAmount(level.Text, out decimal minLevel) ||
-                !PlayerPanel.TryAmount(full.Text, out decimal fill) || fill <= 0 ||
-                !PlayerPanel.TryAmount(first.Text, out decimal v1) || !PlayerPanel.TryAmount(second.Text, out decimal v2) ||
-                v1 > 0 && v2 > 0 && v2 <= v1)
-            {
-                error.Text = "Полная полоса больше нуля. Объём 2 выше объёма 1. Ноль отключает порог.";
-                error.Visibility = Visibility.Visible;
-                return;
-            }
-            ApplyOptions(options with { Dollars = units.SelectedIndex == 1, TradeMinimum = min, TradeMinimumUnit = volume.FilterUnit,
-                FullCell = fill, VolumeOne = v1, VolumeTwo = v2, LevelMinimum = minLevel });
-            popup.IsOpen = false;
-        }
+        var content = new DockPanel { Margin = new(12) };
+        var done = new Button { Content = "Готово", HorizontalAlignment = HorizontalAlignment.Right, Margin = new(0, 8, 0, 0),
+            Style = Terminal.Style("PrimaryButton"), IsCancel = true };
+        SetDock(done, Dock.Bottom);
+        content.Children.Add(done);
+        content.Children.Add(new ScrollViewer { Content = new PlayerOptionsEditor(options, market.Market.Source, save),
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled });
+        var window = new Window { Owner = Window.GetWindow(this), WindowStartupLocation = WindowStartupLocation.CenterOwner,
+            Width = 480, Height = 605, MinWidth = 350, MinHeight = 300, Title = market.Market.Label, Content = content };
+        done.Click += (_, _) => window.Close();
+        window.ShowDialog();
     }
 
     private void ShowOrders()

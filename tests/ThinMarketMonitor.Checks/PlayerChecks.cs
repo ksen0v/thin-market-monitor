@@ -92,6 +92,8 @@ internal static class PlayerChecks
             VerifySimulation(spot);
             VerifyBitMartWire();
             VerifyLegacyReplay(library, spot, lighter);
+            VerifyGridAndPrints(spot);
+            VerifyLadderPreferences();
         }
         finally
         {
@@ -120,6 +122,75 @@ internal static class PlayerChecks
         state.Apply(Book(PlayerEventKind.BookDelta, 2, [new(97m, 7m), new(99m, 5m), new(100m, 0m)], []));
         Check(state.View().Bids.Select(level => level.Price).SequenceEqual(new[] { 99m, 98m }),
             "Updates outside limited snapshot coverage must not be presented as complete depth.");
+    }
+
+    private static void VerifyGridAndPrints(PlayerMarket spot)
+    {
+        var book = new PlayerBookView([new(9.24m, 4), new(7, 5)],
+            [new(9.25m, 2), new(9.49m, 3), new(9.50m, 7)], null, null);
+        var options = new PlayerLadderSettings(Group: 25);
+        var grid = new PlayerPriceGrid(.01m);
+        grid.Show(book, options, 21);
+        Check(grid.Step == .25m && grid.Bucket(9.25m) == 9.25m && grid.Bucket(9.499m) == 9.25m &&
+            grid.Bucket(9.50m) == 9.50m, "25 ticks must produce fixed half-open price buckets.");
+        var empty = grid.RowOf(8.50m, 21);
+        Check(empty.HasValue && grid.RowPrice(empty.Value, 21) == 8.50m && grid.RowOf(7m, 21) > empty,
+            "The same price rows must exist across levels without orders.");
+        var original = grid.Center;
+        grid.Show(book with { Bids = [new(9.15m, 4), new(7, 3)] }, options, 21);
+        Check(grid.Center == original, "A nearby best-price change must not move any row.");
+        grid.Scroll(4);
+        var panned = grid.Center;
+        grid.Show(book, options, 21);
+        Check(panned == original + 1m && grid.Center == panned, "Manual scrolling pans the single ribbon and keeps the selected prices.");
+        grid.Recenter(21);
+        Check(grid.Center == original, "Returning to the market must cancel manual scrolling.");
+        Check(PlayerPriceGrid.EstimateTick(new([new(7, 2)], [new(9, 3)], null, null)) == .01m,
+            "A sparse legacy depth must not mistake the distance between occupied quotes for a tick.");
+
+        var market = new PlayerVolume(spot);
+        var tape = new PlayerTapeSeries();
+        var first = new PlayerTapeRow(0, 100, new(9.25m, 2, 500, PlayerSide.Buy, "first"));
+        var next = new PlayerTapeRow(0, 110, new(9.75m, 3, 500, PlayerSide.Buy, "next"));
+        tape.Read([next, first], 120, .25m, options, market);
+        var sweep = tape.Ticks.Single();
+        Check(sweep.Low == 9.25m && sweep.High == 9.75m && sweep.Levels == 2 && sweep.From == 100 &&
+            PlayerTapeSeries.Width(sweep, 16) == 32, "Only the two observed executed buckets determine the horizontal size.");
+        var later = new PlayerTapeRow(0, 200, new(9.75m, 300, 600, PlayerSide.Buy, "later"));
+        tape.Read([later, next, first], 200, .25m, options, market);
+        var past = tape.Ticks.Last();
+        Check(past == sweep && tape.Ticks.First().Levels == 1 && PlayerTapeSeries.Width(tape.Ticks.First(), 16) == 16 &&
+            PlayerTapeSeries.RightEdge(120, (200d - past.From) / PlayerState.TradeWindow, PlayerTapeMotion.Normal) <
+            PlayerTapeSeries.RightEdge(120, (120d - sweep.From) / PlayerState.TradeWindow, PlayerTapeMotion.Normal),
+            "A large later trade must leave the past footprint unchanged and let time move it left.");
+        tape.Read([later, next, first], 200, .25m, options with { TradeMinimum = 1000 }, market);
+        Check(tape.Ticks.Count == 2 && !tape.Ticks[0].Hidden && tape.Ticks[1].Hidden &&
+            tape.HiddenPrices.SequenceEqual(new[] { next, first }),
+            "The viewing threshold must keep smaller executions as samples of the hidden-price path.");
+    }
+
+    private static void VerifyLadderPreferences()
+    {
+        var btc = new Market(Venue.Binance, "BTCUSDT", "BTC", "USDT", new("usdm"));
+        var eth = new Market(Venue.Binance, "ETHUSDT", "ETH", "USDT", new("usdm"));
+        var spot = new Market(Venue.Binance, "BTCUSDT", "BTC", "USDT");
+        var other = new Market(Venue.Gate, "BTC_USDT", "BTC", "USDT", new("futures/usdt"));
+        var settings = Settings.Deserialize(JsonSerializer.Serialize(new Settings
+        {
+            PlayerLadders = new() { [btc.Key] = new(Group: 25, FullCell: 2000, TradeMinimum: 50, TradeMinimumUnit: "$") }
+        }));
+        var preferences = settings.PlayerPreferences;
+        Check(preferences.Get(btc) is { Group: 25, FullCell: 2000, TapeUnit: PlayerAmountUnit.Dollars }, "Legacy preferences must migrate.");
+        preferences.Set(btc, PlayerSetting.FullCell, new(FullCell: 15_000), PlayerSettingScope.Source);
+        Check(preferences.Get(btc) is { Group: 25, FullCell: 15_000, TradeMinimum: 50 } &&
+            preferences.Get(eth).FullCell == 15_000 && preferences.Get(spot).FullCell == 10_000 &&
+            preferences.Get(other).FullCell == 10_000, "A source broadcast must change only the selected field, including future instruments.");
+        preferences.Set(eth, PlayerSetting.FullCell, new(FullCell: 18_000), PlayerSettingScope.Instrument);
+        preferences.Set(btc, PlayerSetting.FullCell, new(FullCell: 25_000), PlayerSettingScope.All);
+        var restored = Settings.Deserialize(JsonSerializer.Serialize(settings)).PlayerPreferences;
+        Check(new[] { btc, eth, spot, other }.All(market => restored.Get(market).FullCell == 25_000) &&
+            restored.Get(btc).Group == 25 && restored.Get(btc).TradeMinimum == 50,
+            "An all-market broadcast must replace only that field and survive reload.");
     }
 
     private static async Task VerifyDepthAndTradeMinimum(PlayerLibrary library)
@@ -386,10 +457,11 @@ internal static class PlayerChecks
     {
         using var temp = Directory.CreateTempSubdirectory("tmm-player-ui-").AsDisposable();
         var library = new PlayerLibrary(temp.Path);
-        var markets = new[] { new Market(Venue.Binance, "EVAAUSDT", "EVAA", "USDT", new("usdm")),
+        var markets = new[] { new Market(Venue.Binance, "EVAAUSDT", "EVAA", "USDT", new("usdm")) { PriceTick = .0001m },
             new Market(Venue.Gate, "EVAA_USDT", "EVAA", "USDT"), new Market(Venue.Bitget, "EVAAUSDT", "EVAA", "USDT") };
         var settings = new Settings();
-        settings.PlayerLadders[markets[0].Key] = new(Dollars: true, TradeMinimum: 500);
+        settings.PlayerPreferences.Set(markets[0], PlayerSetting.Dollars, new(Dollars: true), PlayerSettingScope.Instrument);
+        settings.PlayerPreferences.Set(markets[0], PlayerSetting.TradeMinimum, new(TradeMinimum: 500), PlayerSettingScope.Instrument);
         using var panel = new PlayerPanel(library, async (market, emit, ct) =>
         {
             decimal anchor = market.Market.Venue == Venue.Binance ? 2.854m : market.Market.Venue == Venue.Gate ? 2.877m : 2.861m;
@@ -440,36 +512,57 @@ internal static class PlayerChecks
             await WaitFor(() => Find<ListBox>("Recordings").Items.Count == 1);
             Find<ListBox>("Recordings").SelectedIndex = 0;
             Click("OpenRecordingButton");
-            await WaitFor(() => Find<StackPanel>("Ladders").Children.Count == 3);
+            var board = Find<Grid>("Ladders");
+            await WaitFor(() => board.Children.OfType<PlayerLadder>().Count() == 3);
             var slider = Find<Slider>("Timeline");
-            var ladders = Find<StackPanel>("Ladders").Children.OfType<PlayerLadder>().ToArray();
+            var ladders = board.Children.OfType<PlayerLadder>().ToArray();
             slider.Value = slider.Maximum;
             await WaitFor(() => ladders.All(ladder => ladder.VisiblePrintCount > 0));
             window.UpdateLayout();
             Check(ladders.All(book => book.ActualWidth >= 200 && book.ActualHeight > 100) &&
                 ladders[0].VisiblePrintCount < ladders[1].VisiblePrintCount, "Each ladder must have its own trade display filter.");
             var plot = Children<PlayerLadderPlot>(ladders[0]).Single();
-            var groups = Children<ComboBox>(ladders[0]).Single(box => AutomationProperties.GetName(box) == "Сжатие стакана");
+            var groups = Children<Button>(ladders[0]).Single(button => AutomationProperties.GetName(button) == "Сжатие стакана").ContextMenu;
             Check(plot.Options.Dollars, "The saved dollar display applies to its market.");
-            int rows = plot.RowCount;
-            groups.SelectedIndex = 2;
-            Check(plot.RowCount == (rows + 4) / 5 && settings.PlayerLadders[markets[0].Key].Group == 5,
-                "The chosen group reduces visible rows and is remembered.");
-            groups.SelectedIndex = 0;
+            ((MenuItem)groups.Items[4]).RaiseEvent(new(MenuItem.ClickEvent));
+            Check(plot.Step == .0025m && settings.PlayerPreferences.Get(markets[0]).Group == 25,
+                "The chosen factor must multiply the archived exchange tick.");
+            ((MenuItem)groups.Items[0]).RaiseEvent(new(MenuItem.ClickEvent));
+            Check(!Children<ScrollBar>(board).Any() && !Children<CheckBox>(ladders[0]).Any() &&
+                !Children<TextBlock>(ladders[0]).Any(block => block.Text.StartsWith("L2") || block.Text is "Спред" or "Сделки"),
+                "The board must have no scroll controls or permanent book labels.");
             var close = Children<Button>(ladders[0]).Single(button => AutomationProperties.GetName(button).StartsWith("Закрыть стакан"));
             close.RaiseEvent(new(ButtonBase.ClickEvent));
-            Check(ladders[0].Visibility == Visibility.Collapsed, "Closing one ladder must hide it.");
+            window.UpdateLayout();
+            Check(ladders[0].Visibility == Visibility.Collapsed && Math.Abs(ladders[1].ActualWidth - (board.ActualWidth - 3) / 2) < 2,
+                "Closing one ladder must expand the others to use the whole board.");
             var item = (MenuItem)Find<Button>("LadderChoices").ContextMenu.Items[0];
             item.IsChecked = true;
             item.RaiseEvent(new(MenuItem.ClickEvent));
             Check(ladders[0].Visibility == Visibility.Visible && ladders[0].VisiblePrintCount > 0,
                 "Reopening a ladder must restore its current book and own prints.");
+            panel.MoveLadder(ladders[0], ladders[2], after: true);
+            window.UpdateLayout();
+            Check(board.Children.OfType<PlayerLadder>().Last() == ladders[0] &&
+                Math.Abs(ladders[0].ActualWidth - (board.ActualWidth - 6) / 3) < 2, "Reordering must keep the equal fitted layout.");
+            var editor = new PlayerOptionsEditor(settings.PlayerPreferences.Get(markets[0]), markets[0].Source, (field, next, scope) =>
+            {
+                settings.PlayerPreferences.Set(markets[0], field, next, scope);
+                panel.RefreshPreferences();
+            });
+            var scaleRow = editor.Children.OfType<DockPanel>().Single(row => row.Children.OfType<TextBox>()
+                .Any(input => AutomationProperties.GetName(input) == "Полная полоса, $"));
+            scaleRow.Children.OfType<TextBox>().Single().Text = "12 000";
+            var transfer = scaleRow.Children.OfType<Button>().Single();
+            ((MenuItem)transfer.ContextMenu.Items[1]).RaiseEvent(new(MenuItem.ClickEvent));
+            Check(ladders.All(ladder => Children<PlayerLadderPlot>(ladder).Single().Options.FullCell == 12_000) && plot.Options.Dollars,
+                "The per-field menu must propagate a single value to the open ladders.");
             Capture("playback.png");
             string path = library.List().Entries.Single().Path;
             var before = SHA256.HashData(File.ReadAllBytes(path));
-            Children<CheckBox>(ladders[0]).Single().IsChecked = true;
-            window.UpdateLayout();
-            var ask = new Point(plot.ActualWidth - 8, Math.Floor((plot.ActualHeight - 20) / 2) - 5);
+            double top = Math.Floor((plot.ActualHeight - plot.VisibleRows * PlayerLadderPlot.RowHeight) / 2);
+            var ask = Enumerable.Range(0, plot.VisibleRows).Select(i => new Point(plot.ActualWidth - 8, top + (i + .5) * PlayerLadderPlot.RowHeight))
+                .First(point => plot.LevelAt(point) is { Side: BookSide.Ask, Volume.Levels: > 0 });
             Check(!ladders[0].TrySimulateAt(new(10, ask.Y), MouseButton.Left) &&
                 ladders[0].TrySimulateAt(ask, MouseButton.Left) && plot.Mark?.Text.StartsWith("Лонг") == true,
                 "The ordinary ladder hit test must route only a price-column click to the simulated market entry.");
@@ -487,12 +580,97 @@ internal static class PlayerChecks
             Click("PlayButton");
             await WaitFor(() => slider.Value == slider.Maximum && ladders.All(ladder => ladder.VisiblePrintCount > 0));
             Capture("playback-end.png");
+            VerifyGlobalSettings();
+            await VerifyDenseBoard();
             Click("NewRecordingTab");
             Capture("selection.png");
         }
         finally { window.Close(); }
 
         T Find<T>(string name) where T : FrameworkElement => (T)panel.FindName(name);
+        void VerifyGlobalSettings()
+        {
+            using var http = new HttpClient();
+            using var bridge = new ColibriBridge(settings);
+            int saves = 0;
+            using var settingsPanel = new SettingsPanel(settings, new Updater(http), bridge, _ => { }, () => { }, () => { },
+                openPlayer: true, savePlayer: () => saves++);
+            var dialog = new Window { Width = 712, Height = 661, Owner = window, Content = settingsPanel };
+            dialog.Show();
+            try
+            {
+                dialog.UpdateLayout();
+                var price = Children<TextBox>(settingsPanel).Single(input => AutomationProperties.GetName(input) == "Базовый шаг цены");
+                Check(price.IsVisible && Children<Button>(settingsPanel).Any(button => AutomationProperties.GetName(button) == "Плеер"),
+                    "The app's Player settings page must contain the common defaults.");
+                price.Text = "0,01";
+                price.RaiseEvent(new KeyboardFocusChangedEventArgs(Keyboard.PrimaryDevice, 0, price, settingsPanel)
+                    { RoutedEvent = Keyboard.LostKeyboardFocusEvent });
+                Check(settings.PlayerPreferences.Defaults.PriceTick == .01m && saves == 1, "The common settings must save on commit.");
+                settings.PlayerPreferences.Defaults = settings.PlayerPreferences.Defaults with { PriceTick = 0 };
+                CaptureElement(settingsPanel, "player-settings.png");
+            }
+            finally { dialog.Close(); }
+        }
+
+        async Task VerifyDenseBoard()
+        {
+            var sources = Enumerable.Range(1, 21).Select(i => PlayerStreams.Describe(new Market(Venue.Binance, $"TEST{i}", "TEST", "USDT")
+                { PriceTick = .01m })!).ToArray();
+            var info = new PlayerRecordingInfo(Guid.NewGuid(), "TEST", DateTimeOffset.UtcNow, sources, 20);
+            string path = library.NewPath(info.Id);
+            var journal = sources.Select((_, i) => Book(PlayerEventKind.BookSnapshot, 1, [new(9.24m, 4), new(7, 5)],
+                [new(9.25m, 2), new(9.49m, 3), new(9.50m, 7)]) with { At = i + 1, Market = i }).ToArray();
+            using (var stream = File.Create(path))
+            using (var writer = new BinaryWriter(stream))
+            {
+                PlayerArchive.WriteHeader(writer, info);
+                long offset = stream.Position;
+                PlayerArchive.WriteChunk(writer, new(new PlayerState(sources, projected: true).Frame(), journal));
+                PlayerArchive.WriteIndex(writer, new(100, journal.Length, [new(1, offset)], [], null));
+            }
+            using (var file = new PlayerArchive(path)) await panel.Open(file.Entry);
+            Find<Slider>("Timeline").Value = 100;
+            window.Width = 920;
+            await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+            window.UpdateLayout();
+            var board = Find<Grid>("Ladders");
+            var books = board.Children.OfType<PlayerLadder>().ToArray();
+            Check(books.Length == 21 && books.All(book => book.ActualWidth > 0) &&
+                Math.Abs(books.Sum(book => book.ActualWidth) + 60 - board.ActualWidth) < 2,
+                $"All 21 ladders must fit inside the viewport. Board {board.ActualWidth}; columns {string.Join(", ", books.Select(book => book.ActualWidth))}.");
+            await WaitFor(() => books.All(book => Children<PlayerLadderPlot>(book).Single().Center.HasValue));
+            Capture("all-markets.png");
+
+            var settingsForGrid = new PlayerLadderSettings(Group: 25, TradeMinimum: 1000);
+            var plot = new PlayerLadderPlot(sources[0], .01m, settingsForGrid);
+            var traceWindow = new Window { Width = 370, Height = 546, Owner = window, Content = plot };
+            plot.ShowBook(new([new(9.24m, 4), new(7, 5)], [new(9.25m, 2), new(9.49m, 3), new(9.50m, 7)], null, null), settingsForGrid);
+            traceWindow.Show();
+            try
+            {
+                traceWindow.UpdateLayout();
+                double top = Math.Floor((plot.ActualHeight - plot.VisibleRows * PlayerLadderPlot.RowHeight) / 2);
+                var hits = Enumerable.Range(0, plot.VisibleRows).Select(i => plot.LevelAt(new Point(plot.ActualWidth - 8,
+                    top + (i + .5) * PlayerLadderPlot.RowHeight))).OfType<PlayerLadderPlot.PriceHit>().ToArray();
+                Check(hits.Single(hit => hit.Lower == 9.25m).Volume is { Levels: 2, Coins: 5 } &&
+                    hits.Single(hit => hit.Lower == 8.50m).Volume.Levels == 0 &&
+                    hits.Single(hit => hit.Lower == 7.00m).Volume.Levels == 1,
+                    "The visible ribbon must keep blank prices and add the real sizes in each bucket.");
+                var hiddenTrades = Enumerable.Range(1, 10).Reverse().Select(i => new PlayerTapeRow(0, i * 500_000L,
+                    new(8.75m + (i % 5) * .25m, 5, i, i % 2 == 0 ? PlayerSide.Buy : PlayerSide.Sell, i.ToString()))).ToArray();
+                plot.ShowTrades(hiddenTrades, 5_000_000);
+                await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+                var bitmap = CaptureElement(plot, "continuous-tape.png");
+                int stride = bitmap.PixelWidth * 4;
+                var pixels = new byte[bitmap.PixelHeight * stride];
+                bitmap.CopyPixels(pixels, stride, 0);
+                bool[] trace = Enumerable.Range(0, (int)plot.ActualWidth / 3).Select(x => Enumerable.Range(0, bitmap.PixelHeight)
+                    .Any(y => pixels[y * stride + x * 4 + 2] > 45)).ToArray();
+                Check(trace.Skip(45).Take(45).All(value => value), "Filtered trades must paint a connected trace across the tape.");
+            }
+            finally { traceWindow.Close(); }
+        }
         static IEnumerable<T> Children<T>(DependencyObject root) where T : DependencyObject
         {
             for (int i = 0; i < VisualTreeHelper.GetChildrenCount(root); i++)
@@ -519,14 +697,19 @@ internal static class PlayerChecks
         }
         void Capture(string name)
         {
-            Directory.CreateDirectory(output);
             window.UpdateLayout();
-            var bitmap = new RenderTargetBitmap((int)panel.ActualWidth, (int)panel.ActualHeight, 96, 96, PixelFormats.Pbgra32);
-            bitmap.Render(panel);
+            CaptureElement(panel, name);
+        }
+        RenderTargetBitmap CaptureElement(FrameworkElement element, string name)
+        {
+            Directory.CreateDirectory(output);
+            var bitmap = new RenderTargetBitmap((int)element.ActualWidth, (int)element.ActualHeight, 96, 96, PixelFormats.Pbgra32);
+            bitmap.Render(element);
             var image = new PngBitmapEncoder();
             image.Frames.Add(BitmapFrame.Create(bitmap));
             using var file = File.Create(Path.Combine(output, name));
             image.Save(file);
+            return bitmap;
         }
     }
 

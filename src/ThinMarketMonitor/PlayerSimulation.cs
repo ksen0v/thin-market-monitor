@@ -1,6 +1,6 @@
 namespace ThinMarketMonitor;
 
-internal readonly record struct PlayerSimAction(PlayerSide Side, bool AtMarket)
+internal readonly record struct PlayerSimAction(PlayerSide Side, bool AtMarket, PlayerAmountUnit Unit = PlayerAmountUnit.Auto)
 {
     public static PlayerSimAction FromClick(BookSide side, bool right) => (side, right) switch
     {
@@ -29,7 +29,7 @@ internal sealed class PlayerSimOrder(long at, PlayerSimAction action, decimal pr
 
     public PlayerSimFill Take(PlayerVolume volume, long time, decimal px, decimal rawSize)
     {
-        double available = volume.Budget(px, rawSize);
+        double available = volume.Amount(px, rawSize, Action.Unit);
         double taken = Math.Min(available, Math.Max(0, Requested - Executed));
         if (taken <= 0) return default;
         var fill = new PlayerSimFill(time, px, taken, volume.Coins(px, rawSize) * taken / available);
@@ -53,7 +53,8 @@ internal sealed class PlayerSimulation(PlayerMarket[] markets)
 
     public bool Enter(int market, long time, PlayerSimAction action, decimal price, decimal amount, PlayerBookView book)
     {
-        if (book.BookIssue != null || amount <= 0) return false;
+        if (book.BookIssue != null || amount <= 0 || !action.AtMarket && price <= 0 ||
+            action.Unit == PlayerAmountUnit.Dollars && !volumes[market].CanShowDollars) return false;
         var order = new PlayerSimOrder(time, action, price, amount);
         if (action.AtMarket)
         {
@@ -96,7 +97,7 @@ internal sealed class PlayerSimulation(PlayerMarket[] markets)
                         ? print.Side == PlayerSide.Sell && print.Price < order.Price
                         : print.Side == PlayerSide.Buy && print.Price > order.Price;
                     if (!crossed) continue;
-                    double budget = volume.Budget(order.Price, available);
+                    double budget = volume.Amount(order.Price, available, order.Action.Unit);
                     var fill = order.Take(volume, entry.At, order.Price, available);
                     if (budget > 0) available -= available * (decimal)Math.Min(1, fill.Amount / budget);
                     if (!order.CanScan && --remaining == 0) return;
@@ -119,7 +120,7 @@ internal sealed class PlayerSimulation(PlayerMarket[] markets)
         double done = fills.Sum(fill => fill.Amount), coins = fills.Sum(fill => fill.Coins);
         bool cancelled = order.CancelledAt <= time;
         bool complete = order.Complete(done);
-        string unit = volumes[market].FilterUnit;
+        string unit = volumes[market].Label(order.Action.Unit);
         string size = $"{PlayerLadder.Compact(done)} / {PlayerLadder.Compact(order.Requested)} {unit}";
         string direction = order.Action.Side == PlayerSide.Buy ? "Лонг" : "Шорт";
         string limit = order.Action.Side == PlayerSide.Buy ? "Лимит покупки" : "Лимит продажи";

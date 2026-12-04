@@ -35,6 +35,7 @@ internal sealed partial class PlayerPanel : UserControl, IDisposable
     private readonly Queue<Action> queuedSimulation = new();
     private Coin[] coins = [];
     private PlayerLadder[] ladders = [];
+    private readonly List<int> ladderOrder = [];
     private TextBlock[] captureStatus = [];
     private PlayerFrame? lastFrame;
     private ILookup<int, PlayerTapeRow>? lastTrades;
@@ -409,14 +410,13 @@ internal sealed partial class PlayerPanel : UserControl, IDisposable
         simulation = new(entry.Info.Markets);
         simulationMarks = new PlayerSimMark?[entry.Info.Markets.Length];
         SetNotice(entry.Index.EndReason);
-        ladders = entry.Info.Markets.Select((source, i) => new PlayerLadder(source, entry.Info.Started,
-            settings.PlayerLadders.GetValueOrDefault(source.Market.Key) ?? new(), next =>
-            {
-                settings.PlayerLadders[source.Market.Key] = next;
-                saveSettings?.Invoke();
-            }, Pause, () => SetLadderVisible(i, false), (action, price, amount) => Simulate(i, action, price, amount),
-            () => CancelSimulated(i))).ToArray();
-        foreach (var ladder in ladders) Ladders.Children.Add(ladder);
+        var tapeGaps = entry.Index.Gaps.Where(gap => gap.Feed == PlayerFeed.Trades).ToLookup(gap => gap.Market);
+        ladders = entry.Info.Markets.Select((source, i) => new PlayerLadder(source, entry.Info.Started, PriceTick(source.Market),
+            settings.PlayerPreferences.Get(source.Market), tapeGaps[i].ToArray(),
+            (field, next, scope) => SetLadderPreference(source.Market, field, next, scope),
+            Pause, () => SetLadderVisible(i, false), (action, price, amount) => Simulate(i, action, price, amount),
+            () => CancelSimulated(i), MoveLadder)).ToArray();
+        ladderOrder.AddRange(Enumerable.Range(0, ladders.Length));
         marketItems = entry.Info.Markets.Select((source, i) =>
         {
             var item = new MenuItem { Header = source.Market.Label, IsCheckable = true, IsChecked = true, StaysOpenOnClick = true };
@@ -425,7 +425,7 @@ internal sealed partial class PlayerPanel : UserControl, IDisposable
         }).ToArray();
         LadderChoices.ContextMenu = new ContextMenu { ItemsSource = marketItems, Placement = PlacementMode.Bottom,
             PlacementTarget = LadderChoices, MaxHeight = 450 };
-        FitLadders();
+        ArrangeLadders();
         RecordingLabel.Text = $"{entry.Info.Asset}    {entry.Info.Started.ToLocalTime():dd.MM.yyyy HH:mm:ss}    " +
             $"{entry.Info.Markets.Length} рынков{DepthSummary(entry.Info)}";
         internalPosition = true;
@@ -452,17 +452,64 @@ internal sealed partial class PlayerPanel : UserControl, IDisposable
         _ = Seek((long)e.NewValue);
     }
 
-    private void ResizeLadders(object sender, SizeChangedEventArgs e) => FitLadders();
+    private decimal? PriceTick(Market market) => market.PriceTick ??
+        availableCatalogs.GetValueOrDefault(market.Source)?.Markets.FirstOrDefault(candidate => candidate.Key == market.Key)?.PriceTick;
 
-    private void FitLadders()
+    public void RefreshPreferences()
     {
-        if (ladders.Length == 0) return;
-        var visible = ladders.Where(ladder => ladder.Visibility == Visibility.Visible).ToArray();
+        if (!DepthInput.IsKeyboardFocusWithin) DepthInput.Text = AmountLabel(settings.PlayerDepthPercent);
+        if (replay is not { } active) return;
+        for (int i = 0; i < ladders.Length; i++)
+            ladders[i].RefreshPreferences(settings.PlayerPreferences.Get(active.Entry.Info.Markets[i].Market));
+    }
+
+    private void SetLadderPreference(Market market, PlayerSetting field, PlayerLadderSettings next, PlayerSettingScope scope)
+    {
+        settings.PlayerPreferences.Set(market, field, next, scope);
+        RefreshPreferences();
+        saveSettings?.Invoke();
+    }
+
+    private void ArrangeLadders(bool preserveWidths = false)
+    {
+        var widths = preserveWidths ? Ladders.Children.OfType<PlayerLadder>().ToDictionary(ladder => ladder,
+            ladder => Ladders.ColumnDefinitions[Grid.GetColumn(ladder)].Width) : null;
+        Ladders.Children.Clear();
+        Ladders.ColumnDefinitions.Clear();
+        var visible = ladderOrder.Where(i => ladders[i].Visibility == Visibility.Visible).ToArray();
         LaddersEmpty.Visibility = visible.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
         LadderChoices.Content = $"Стаканы {visible.Length}/{ladders.Length} ▾";
-        if (visible.Length == 0) return;
-        double width = Math.Clamp(Math.Floor((LadderScroll.ActualWidth - 2) / visible.Length) - 1, 244, 374);
-        foreach (var ladder in visible) ladder.Fit(width);
+        for (int i = 0; i < visible.Length; i++)
+        {
+            if (i > 0)
+            {
+                var separator = new GridSplitter
+                {
+                    Background = Terminal.Brush("Outline"), HorizontalAlignment = HorizontalAlignment.Stretch,
+                    VerticalAlignment = VerticalAlignment.Stretch, ResizeDirection = GridResizeDirection.Columns,
+                    ResizeBehavior = GridResizeBehavior.PreviousAndNext, Cursor = Cursors.SizeWE,
+                    ToolTip = "Изменить ширину соседних стаканов"
+                };
+                Add(separator, new GridLength(3));
+            }
+            var ladder = ladders[visible[i]];
+            Add(ladder, widths?.GetValueOrDefault(ladder) ?? new GridLength(1, GridUnitType.Star));
+        }
+
+        void Add(UIElement element, GridLength width)
+        {
+            Grid.SetColumn(element, Ladders.ColumnDefinitions.Count);
+            Ladders.ColumnDefinitions.Add(new ColumnDefinition { Width = width });
+            Ladders.Children.Add(element);
+        }
+    }
+
+    internal void MoveLadder(PlayerLadder from, PlayerLadder to, bool after)
+    {
+        int source = Array.IndexOf(ladders, from), target = Array.IndexOf(ladders, to);
+        if (source < 0 || target < 0 || source == target || !ladderOrder.Remove(source)) return;
+        ladderOrder.Insert(ladderOrder.IndexOf(target) + (after ? 1 : 0), source);
+        ArrangeLadders(preserveWidths: true);
     }
 
     private void ChooseLadders(object sender, RoutedEventArgs e)
@@ -474,7 +521,7 @@ internal sealed partial class PlayerPanel : UserControl, IDisposable
     {
         ladders[index].Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
         marketItems[index].IsChecked = visible;
-        FitLadders();
+        ArrangeLadders();
         if (!visible || lastFrame == null) return;
         ladders[index].Show(lastFrame.Books[index], lastTrades![index], position, simulationMarks[index]);
     }
@@ -664,6 +711,8 @@ internal sealed partial class PlayerPanel : UserControl, IDisposable
         if (LadderChoices.ContextMenu is { } menu) menu.IsOpen = false;
         LadderChoices.ContextMenu = null;
         Ladders.Children.Clear();
+        Ladders.ColumnDefinitions.Clear();
+        ladderOrder.Clear();
         ladders = [];
         _ = Task.Run(old.Dispose);
     }

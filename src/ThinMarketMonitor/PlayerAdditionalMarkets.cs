@@ -26,12 +26,14 @@ internal sealed partial class ExchangeApi
         if (source.Venue == Venue.Aster)
             return Validate(root.GetProperty("symbols").EnumerateArray().Where(row => row.Optional("status") == "TRADING")
                 .Select(row => new Market(source.Venue, row.Str("symbol"), Asset(row.Str("baseAsset")), Asset(row.Str("quoteAsset")),
-                    spot ? null : new("usdm", Perpetual: row.Optional("contractType") == "PERPETUAL"))));
+                    spot ? null : new("usdm", Perpetual: row.Optional("contractType") == "PERPETUAL"))
+                    { PriceTick = MarketPriceTick.Read(source.Venue, spot, row) }));
 
         var data = Envelope(root, "1000");
         return Validate(data.GetProperty("symbols").EnumerateArray()
             .Where(row => row.Optional(spot ? "trade_status" : "status").Equals("trading", StringComparison.OrdinalIgnoreCase))
             .Select(row => new Market(source.Venue, row.Str("symbol"), Asset(row.Str("base_currency")), Asset(row.Str("quote_currency")),
-                spot ? null : new("usdm", row.Number("contract_size"), Perpetual: row.Optional("product_type") == "1"))));
+                spot ? null : new("usdm", row.Number("contract_size"), Perpetual: row.Optional("product_type") == "1"))
+                { PriceTick = MarketPriceTick.Read(source.Venue, spot, row) }));
     }
 }

@@ -35,6 +35,7 @@ internal sealed record MarketIdentifiers(string? Rest = null, string? Stream = n
 
 internal record Market(Venue Venue, string Symbol, string Base, string Quote, Contract? Contract = null, MarketIdentifiers? Identifiers = null)
 {
+    public decimal? PriceTick { get; init; }
     public MarketSource Source => new(Venue, Contract == null ? Segment.Spot : Segment.Futures);
     public string Key => Contract == null ? $"{Venue}:{Symbol}" : $"{Venue}:Futures:{Contract.Product}:{Symbol}";
     public string Ticker => Identifiers?.Display ?? (Contract == null ? $"{Base}/{Quote}" : Symbol);
@@ -108,7 +109,9 @@ internal sealed class Settings
     public DensityOptions Densities { get; set; } = new();
     public decimal PlayerDepthPercent { get; set; } = PlayerDepthWindow.DefaultPercent;
     public Dictionary<string, decimal> PlayerTradeMinimums { get; set; } = new(StringComparer.Ordinal);
-    public Dictionary<string, PlayerLadderSettings> PlayerLadders { get; set; } = new(StringComparer.Ordinal);
+    public PlayerLadderPreferences PlayerPreferences { get; set; } = new();
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public Dictionary<string, PlayerLadderSettings>? PlayerLadders { get; set; }
     public bool OverviewDrawer { get; set; } = true;
     public double OverviewDrawerWidth { get; set; } = 390;
     public MarketSource OverviewSource { get; set; } = new(Venue.KuCoin);
@@ -235,7 +238,8 @@ internal sealed class Settings
         (settings.Densities ??= new()).Normalize();
         if (settings.PlayerDepthPercent <= 0m) settings.PlayerDepthPercent = PlayerDepthWindow.DefaultPercent;
         settings.PlayerTradeMinimums ??= new(StringComparer.Ordinal);
-        settings.PlayerLadders ??= new(StringComparer.Ordinal);
+        (settings.PlayerPreferences ??= new()).Normalize(settings.PlayerLadders);
+        settings.PlayerLadders = null;
         settings.Rules ??= new();
         settings.FuturesRules ??= [];
         settings.OverviewSpotRules ??= [];

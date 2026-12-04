@@ -822,7 +822,8 @@ public partial class MainWindow : Window, IDisposable
             () => { notifications.SettingsChanged(); Save(); }, () => { RefreshOverview(); Save(); }, notifications.PreviewSound,
             neuralVoice, notifications.PreviewVoice, Save, () => { RefreshDiagnostics(); Save(); },
             DensitySettingsChanged, settings.DensityWorkspace, densityCoin, DensityCoinMarkets,
-            SetPriceAlertEnabled, RemovePriceAlert, OpenPriceAlertInColibri, openPriceAlerts);
+            SetPriceAlertEnabled, RemovePriceAlert, OpenPriceAlertInColibri, openPriceAlerts,
+            () => { playerPanel?.RefreshPreferences(); Save(); }, playerWorkspace);
         settingsPanel.UpdateQuoteChoices(OverviewSourceQuotes());
         settingsPanel.UpdateFilter(CatalogStatus.Text);
         ShowDialog(settingsPanel);

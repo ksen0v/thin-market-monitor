@@ -144,7 +144,8 @@ internal sealed partial class ExchangeApi
         bool stockFund = ContractIsStockFund(venue, row, baseCoin);
         return new(venue, symbol, Underlying(venue, baseCoin), quote, new(product,
             double.IsFinite(multiplier) && multiplier > 0 ? multiplier : 0, unit, stream, perpetual, baseCoin),
-            listingAsset == null && !stockFund ? null : new(ListingAsset: listingAsset, StockOrFund: stockFund));
+            listingAsset == null && !stockFund ? null : new(ListingAsset: listingAsset, StockOrFund: stockFund))
+            { PriceTick = MarketPriceTick.Read(venue, false, row) };
     }
 
     private static string? UsStockListingAsset(string ticker) =>

@@ -201,10 +201,8 @@
                 </Border>
                 <Grid Grid.Row="1" Margin="0,6,0,0">
                     <Border Background="{StaticResource Plot}" BorderBrush="{StaticResource Outline}" BorderThickness="1">
-                        <ScrollViewer x:Name="LadderScroll" HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled"
-                                      AutomationProperties.Name="Стаканы выбранных рынков" SizeChanged="ResizeLadders">
-                            <StackPanel x:Name="Ladders" Orientation="Horizontal"/>
-                        </ScrollViewer>
+                        <Grid x:Name="Ladders" ClipToBounds="True" UseLayoutRounding="False"
+                              AutomationProperties.Name="Стаканы выбранных рынков"/>
                     </Border>
                     <TextBlock x:Name="LaddersEmpty" Text="Откройте нужные рынки через «Стаканы»." Padding="13"
                                IsHitTestVisible="False" Style="{StaticResource PlayerCaption}" Visibility="Collapsed"/>

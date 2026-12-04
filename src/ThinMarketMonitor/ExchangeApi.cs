@@ -156,7 +156,7 @@ internal sealed partial class ExchangeApi(HttpClient http, TimeProvider? timePro
                 Venue.Gate when x.Str("trade_status") is "tradable" or "buyable" or "sellable" => Make("id", "base", "quote"),
                 _ => null
             };
-            if (pair != null) pairs.Add(pair);
+            if (pair != null) pairs.Add(pair with { PriceTick = MarketPriceTick.Read(venue, true, x) });
         }
         return pairs;
     }

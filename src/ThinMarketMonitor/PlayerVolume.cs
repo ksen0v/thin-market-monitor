@@ -1,23 +1,5 @@
 namespace ThinMarketMonitor;
 
-internal sealed record PlayerLadderSettings(int Group = 1, bool Dollars = false, decimal TradeMinimum = 0,
-    decimal FullCell = 10_000, decimal VolumeOne = 5_000, decimal VolumeTwo = 25_000, double? Width = null,
-    string? TradeMinimumUnit = null, decimal LevelMinimum = 0)
-{
-    public static readonly int[] Groups = [1, 2, 5, 10, 25];
-
-    public PlayerLadderSettings Normalize() => this with
-    {
-        Group = Groups.Contains(Group) ? Group : 1,
-        TradeMinimum = Math.Max(0, TradeMinimum),
-        LevelMinimum = Math.Max(0, LevelMinimum),
-        FullCell = FullCell > 0 ? FullCell : 10_000,
-        VolumeOne = Math.Max(0, VolumeOne),
-        VolumeTwo = Math.Max(0, VolumeTwo),
-        Width = Width is { } width && double.IsFinite(width) ? Math.Clamp(width, 208, 560) : null
-    };
-}
-
 internal readonly struct PlayerVolume(PlayerMarket source)
 {
     private Market Market => source.Market;
@@ -42,6 +24,14 @@ internal readonly struct PlayerVolume(PlayerMarket source)
     }
 
     public double Budget(decimal price, decimal size) => CanShowDollars ? Dollars(price, size) : Coins(price, size);
+
+    public PlayerAmountUnit Unit(PlayerAmountUnit unit) => unit == PlayerAmountUnit.Coins ||
+        unit == PlayerAmountUnit.Auto && !CanShowDollars ? PlayerAmountUnit.Coins : PlayerAmountUnit.Dollars;
+
+    public string Label(PlayerAmountUnit unit) => Unit(unit) == PlayerAmountUnit.Dollars ? "$" : CoinUnit;
+
+    public double Amount(decimal price, decimal size, PlayerAmountUnit unit) =>
+        Unit(unit) == PlayerAmountUnit.Dollars ? Dollars(price, size) : Coins(price, size);
 
     public bool Retain(PlayerPrint print, decimal minimum) => minimum <= 0 || Budget(print.Price, print.Size) >= (double)minimum;
 }

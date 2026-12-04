@@ -13,8 +13,8 @@ internal sealed partial class SettingsPanel : Border, IDisposable
 {
     private const int FiltersPage = 0, ModulesPage = 1, PricePage = 2, VolumePage = 3, ChartsPage = 4,
         OverviewPage = 5, IntegrationsPage = 6, AboutPage = 7, BlacklistPage = 8, NotificationsPage = 9, InterfacePage = 10,
-        DensityPage = 11, DensityBlacklistPage = 12, DensityCoinsPage = 13, PriceAlertsPage = 14, SoundsPage = 15;
-    private const int PageCount = 16;
+        DensityPage = 11, DensityBlacklistPage = 12, DensityCoinsPage = 13, PriceAlertsPage = 14, SoundsPage = 15, PlayerPage = 16;
+    private const int PageCount = 17;
     private const double StandardHeight = 592;
     private readonly CancellationTokenSource stop = new();
     private readonly Grid layout = new();
@@ -54,7 +54,8 @@ internal sealed partial class SettingsPanel : Border, IDisposable
         Action<string>? previewVoice = null, Action? savePreferences = null, Action? saveDiagnostics = null,
         Action? saveDensities = null, bool densities = false, Market? densityCoin = null,
         Func<IEnumerable<Market>>? densityMarkets = null, Action<Guid, bool>? setPriceAlert = null,
-        Action<Guid>? removePriceAlert = null, Action<PriceAlert>? openPriceAlert = null, bool openPriceAlerts = false)
+        Action<Guid>? removePriceAlert = null, Action<PriceAlert>? openPriceAlert = null, bool openPriceAlerts = false,
+        Action? savePlayer = null, bool openPlayer = false)
     {
         this.settings = settings;
         this.updater = updater;
@@ -106,6 +107,7 @@ internal sealed partial class SettingsPanel : Border, IDisposable
         AddNavigationGroup(nav, "Плотности", (DensityPage, "Сканирование", "listings"),
             (DensityCoinsPage, "Настройки монет", "settings"), (DensityBlacklistPage, "Чёрный список", "ban"));
         AddNavigationGroup(nav, "Общие",
+            (PlayerPage, "Плеер", "play"),
             (NotificationsPage, "Уведомления", "bell"), (PriceAlertsPage, "Уровни цены", "bell"),
             (SoundsPage, "Звуки", "volume"),
             (InterfacePage, "Интерфейс", "settings"), (ChartsPage, "Графики", "candles"),
@@ -132,6 +134,7 @@ internal sealed partial class SettingsPanel : Border, IDisposable
         pages[DensityBlacklistPage] = BlacklistOptions(densities: true, saveDensityOptions);
         pages[DensityCoinsPage] = DensityCoinOptions(saveDensityOptions, densityCoin, densityMarkets);
         pages[PriceAlertsPage] = PriceAlertOptions(setPriceAlert, removePriceAlert, openPriceAlert);
+        pages[PlayerPage] = PlayerOptions(savePlayer ?? this.savePreferences);
         foreach (var page in pages) pageHost.Children.Add(page);
 
         var footer = Terminal.Rule(new Thickness(0, 1, 0, 0));
@@ -158,7 +161,7 @@ internal sealed partial class SettingsPanel : Border, IDisposable
         layout.Children.Add(footer);
         UpdateModuleNavigation();
         int openingPage = openPriceAlerts ? PriceAlertsPage :
-            densityCoin != null ? DensityCoinsPage : densities ? DensityPage : overview ? OverviewPage : FiltersPage;
+            densityCoin != null ? DensityCoinsPage : openPlayer ? PlayerPage : densities ? DensityPage : overview ? OverviewPage : FiltersPage;
         SelectPage(openingPage);
         UpdateDiagnostics();
         Loaded += (_, _) =>
