@@ -13,8 +13,10 @@ internal readonly record struct PlayerSimAction(PlayerSide Side, bool AtMarket, 
 
 internal readonly record struct PlayerSimFill(long At, decimal Price, double Amount, double Coins);
 internal sealed record PlayerSimPosition(PlayerSide Side, decimal Entry, decimal? Exit, double Coins, double? Dollars,
-    double? Profit, string ProfitUnit);
-internal sealed record PlayerSimMark(string Text, PlayerSide Side, decimal? Price, bool Pending, PlayerSimPosition? Position);
+    double? Profit, string ProfitUnit, decimal? BreakEven);
+internal readonly record struct PlayerSimLimit(int Id, PlayerSide Side, decimal Price);
+internal sealed record PlayerSimMark(string Text, PlayerSide Side, decimal? Price, bool Pending, PlayerSimPosition? Position,
+    IReadOnlyList<PlayerSimLimit> Limits);
 
 internal sealed class PlayerSimOrder(long at, PlayerSimAction action, decimal price, decimal amount)
 {
@@ -29,12 +31,13 @@ internal sealed class PlayerSimOrder(long at, PlayerSimAction action, decimal pr
     public bool CanScan => !Action.AtMarket && !CancelledAt.HasValue && !Complete(Executed);
     public bool Complete(double filled) => filled >= Requested * (1 - 1e-12);
 
-    public PlayerSimFill Take(PlayerVolume volume, long time, decimal px, decimal rawSize)
+    public PlayerSimFill Take(PlayerVolume volume, long time, decimal px, decimal rawSize, bool close = false)
     {
-        double available = volume.Amount(px, rawSize, Action.Unit);
+        double coins = volume.Coins(px, rawSize);
+        double available = close ? volume.PositionSize(px, coins) : volume.Amount(px, rawSize, Action.Unit);
         double taken = Math.Min(available, Math.Max(0, Requested - Executed));
         if (taken <= 0) return default;
-        var fill = new PlayerSimFill(time, px, taken, volume.Coins(px, rawSize) * taken / available);
+        var fill = new PlayerSimFill(time, px, taken, coins * taken / available);
         Fills.Add(fill);
         Executed += taken;
         return fill;
@@ -58,18 +61,31 @@ internal sealed class PlayerSimulation(PlayerMarket[] markets)
         if (book.BookIssue != null || amount <= 0 || !action.AtMarket && price <= 0 ||
             action.Unit == PlayerAmountUnit.Dollars && !volumes[market].CanShowDollars) return false;
         var order = new PlayerSimOrder(time, action, price, amount);
-        if (action.AtMarket)
-        {
-            var levels = action.Side == PlayerSide.Buy ? book.Asks : book.Bids;
-            foreach (var level in levels)
-            {
-                order.Take(volumes[market], time, level.Price, level.Size);
-                if (order.Complete(order.Executed)) break;
-            }
-            if (order.Executed == 0) return false;
-        }
+        if (action.AtMarket && !Execute(order, volumes[market], book, close: false)) return false;
         orders[market].Add(order);
         return true;
+    }
+
+    public bool ClosePosition(int market, long time, PlayerBookView book)
+    {
+        var volume = volumes[market];
+        if (book.BookIssue != null || Position(orders[market], volume, time, book) is not { Exit: { } exit } open) return false;
+        var side = open.Side == PlayerSide.Buy ? PlayerSide.Sell : PlayerSide.Buy;
+        var order = new PlayerSimOrder(time, new(side, true, PlayerAmountUnit.Coins), exit, (decimal)volume.PositionSize(exit, open.Coins));
+        if (!Execute(order, volume, book, close: true)) return false;
+        orders[market].Add(order);
+        return true;
+    }
+
+    private static bool Execute(PlayerSimOrder order, PlayerVolume volume, PlayerBookView book, bool close)
+    {
+        var levels = order.Action.Side == PlayerSide.Buy ? book.Asks : book.Bids;
+        foreach (var level in levels)
+        {
+            order.Take(volume, order.At, level.Price, level.Size, close);
+            if (order.Complete(order.Executed)) break;
+        }
+        return order.Executed > 0;
     }
 
     public long? ScanFrom(long target)
@@ -109,8 +125,15 @@ internal sealed class PlayerSimulation(PlayerMarket[] markets)
         foreach (var order in pending.SelectMany(list => list)) order.ScanThrough = target;
     }
 
-    public void Cancel(int market, long time)
+    public void Cancel(int market, long time, int? id = null)
     {
+        if (id is { } index)
+        {
+            var list = orders[market];
+            if (index >= 0 && index < list.Count && !list[index].Action.AtMarket &&
+                list[index].At <= time && IsPending(list[index], time)) list[index].Cancel(time);
+            return;
+        }
         FindPending(market, time)?.Cancel(time);
     }
 
@@ -123,15 +146,22 @@ internal sealed class PlayerSimulation(PlayerMarket[] markets)
         bool cancelled = order.CancelledAt <= time;
         bool complete = order.Complete(done);
         string unit = volumes[market].Label(order.Action.Unit);
-        string size = $"{PlayerLadder.Compact(done)} / {PlayerLadder.Compact(order.Requested)} {unit}";
+        string size = $"{PlayerAppearance.Amount(done)} / {PlayerAppearance.Amount(order.Requested)} {unit}";
         string direction = order.Action.Side == PlayerSide.Buy ? "Лонг" : "Шорт";
         string limit = order.Action.Side == PlayerSide.Buy ? "Лимит покупки" : "Лимит продажи";
         decimal? average = coins > 0 ? (decimal)(fills.Sum(fill => (double)fill.Price * fill.Coins) / coins) : null;
         decimal? marker = order.Action.AtMarket ? average : order.Price;
         string state = cancelled ? "отменён" : complete ? "исполнен" : done > 0 ? "частично" : "ожидает";
         string text = order.Action.AtMarket ? $"{direction} · {size}" : $"{limit} · {state}";
+        List<PlayerSimLimit> limits = [];
+        for (int i = orders[market].Count - 1; i >= 0; i--)
+        {
+            var limitOrder = orders[market][i];
+            if (!limitOrder.Action.AtMarket && limitOrder.At <= time && IsPending(limitOrder, time))
+                limits.Add(new(i, limitOrder.Action.Side, limitOrder.Price));
+        }
         return new(text, order.Action.Side, cancelled ? null : marker, !order.Action.AtMarket && !cancelled && !complete,
-            Position(orders[market], volumes[market], time, book));
+            Position(orders[market], volumes[market], time, book), limits);
     }
 
     private static PlayerSimPosition? Position(List<PlayerSimOrder> orders, PlayerVolume volume, long time, PlayerBookView? book)
@@ -141,12 +171,14 @@ internal sealed class PlayerSimulation(PlayerMarket[] markets)
             .OrderBy(execution => execution.Fill.At);
         var lots = new LinkedList<(decimal Price, double Size)>();
         PlayerSide direction = PlayerSide.Unknown;
+        double realized = 0;
         foreach (var (side, fill) in executions)
         {
             double size = volume.PositionSize(fill.Price, fill.Coins);
             while (direction != side && size > 0 && lots.First is { } oldest)
             {
                 var (price, openSize) = oldest.Value;
+                realized += volume.QuoteSlope(direction, Math.Min(size, openSize), price) * (double)(fill.Price - price);
                 double tolerance = Math.Max(size, openSize) * 1e-12;
                 if (size + tolerance >= openSize)
                 {
@@ -161,6 +193,7 @@ internal sealed class PlayerSimulation(PlayerMarket[] markets)
             }
             if (size > 0)
             {
+                if (lots.Count == 0) realized = 0;
                 direction = side;
                 lots.AddLast((fill.Price, size));
             }
@@ -176,7 +209,7 @@ internal sealed class PlayerSimulation(PlayerMarket[] markets)
             PlayerSide.Sell when book.Asks.Length > 0 => book.Asks[0].Price,
             _ => null
         } : null;
-        return volume.MarkPosition(direction, remaining, average, exit);
+        return volume.MarkPosition(direction, remaining, average, exit, realized);
     }
 
     private PlayerSimOrder? FindPending(int market, long time)

@@ -7,6 +7,8 @@ namespace ThinMarketMonitor;
 
 internal sealed partial class SettingsPanel
 {
+    private PlayerOptionsEditor? playerOptionsEditor;
+
     private FrameworkElement PlayerOptions(Action savePlayer)
     {
         var panel = new StackPanel();
@@ -21,11 +23,12 @@ internal sealed partial class SettingsPanel
         panel.Children.Add(row);
         depth.LostKeyboardFocus += (_, _) => SaveDepth();
         depth.KeyDown += (_, e) => { if (e.Key == Key.Enter) { SaveDepth(); e.Handled = true; } };
-        panel.Children.Add(new PlayerOptionsEditor(settings.PlayerPreferences.Defaults, null, (field, next, _) =>
+        playerOptionsEditor = new PlayerOptionsEditor(settings.PlayerPreferences.Defaults, null, (field, next, _) =>
         {
             settings.PlayerPreferences.Defaults = settings.PlayerPreferences.Defaults.Take(field, next);
             savePlayer();
-        }));
+        });
+        panel.Children.Add(playerOptionsEditor);
         return panel;
 
         void SaveDepth()

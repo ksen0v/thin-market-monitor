@@ -18,7 +18,9 @@ internal sealed class DensityColorPicker : Button
     private Slider[] channels = [];
     private Border[] ramps = [];
     private bool synchronizing;
+    private string? openedHex;
     private Color color;
+    internal event Action? ColorCommitted;
 
     internal DensityColorPicker()
     {
@@ -134,7 +136,8 @@ internal sealed class DensityColorPicker : Button
             {
                 if (!synchronizing) Select(Color.FromRgb((byte)channels[0].Value, (byte)channels[1].Value, (byte)channels[2].Value));
             };
-        picker.Opened += (_, _) => ((Button)presets.Children[0]).Focus();
+        picker.Opened += (_, _) => { openedHex = Hex; ((Button)presets.Children[0]).Focus(); };
+        picker.Closed += (_, _) => { if (openedHex != Hex) ColorCommitted?.Invoke(); };
         Select(color);
         return picker;
 

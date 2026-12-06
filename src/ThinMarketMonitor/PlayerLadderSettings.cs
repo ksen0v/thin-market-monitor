@@ -9,7 +9,10 @@ internal enum PlayerSetting
     AutoCenter, ScrollRows, Aggregation, Group, Percent, PriceTick, TickPresets, PercentPresets, Dollars,
     FullCell, AutoVolume, VolumeOne, VolumeTwo, VolumeThree, VolumeFour, LevelMinimum, LevelCoinMinimum,
     TapeUnit, TradeMinimum, FullPrint, StackMilliseconds, TapeMotion, MarkHiddenTrades, LargeTradeFrom, LargeTradeTo,
-    OrderUnit, OrderDollars, OrderCoins, DollarPresets, CoinPresets
+    OrderUnit, OrderDollars, OrderCoins, DollarPresets, CoinPresets,
+    PriceDecimals, CompactPrices, TapePercent, ClosePositionShortcut,
+    TapeColor, BookColor, FillColor, TierOneColor, TierTwoColor, TierThreeColor, TierFourColor, BestBidColor, BestAskColor, BuyPrintColor, SellPrintColor, HoverColor,
+    BookFontFamily, BookScale
 }
 
 internal sealed record PlayerLadderSettings(int Group = 1, bool Dollars = false, decimal TradeMinimum = 0,
@@ -43,15 +46,30 @@ internal sealed record PlayerLadderSettings(int Group = 1, bool Dollars = false,
     public decimal OrderCoins { get; init; } = 1;
     public string DollarPresets { get; init; } = DefaultDollarPresets;
     public string CoinPresets { get; init; } = DefaultCoinPresets;
+    public int PriceDecimals { get; init; } = 28;
+    public bool CompactPrices { get; init; }
+    public int TapePercent { get; init; } = 43;
+    public string? BookFontFamily { get; init; }
+    public int BookScale { get; init; } = 85;
+    public PlayerShortcut? ClosePositionShortcut { get; init; }
+    public Dictionary<PlayerSetting, string>? Colors { get; init; }
+
+    public string Color(PlayerSetting field) =>
+        Colors?.GetValueOrDefault(field) is { Length: 7 } hex && hex[0] == '#' && hex.Skip(1).All(Uri.IsHexDigit)
+            ? hex : PlayerAppearance.Colors[field].Hex;
 
     public PlayerLadderSettings Normalize() => this with
     {
         Group = Math.Clamp(Group, 1, 100_000),
         ScrollRows = Math.Clamp(ScrollRows, 1, 1000),
+        PriceDecimals = Math.Clamp(PriceDecimals, 0, 28),
+        TapePercent = Math.Clamp(TapePercent, 15, 80),
+        BookFontFamily = string.IsNullOrWhiteSpace(BookFontFamily) ? null : BookFontFamily.Trim(),
+        BookScale = Math.Clamp(BookScale, 65, 150),
         Percent = Percent is > 0 and <= 100 ? Percent : .1m,
         PriceTick = Math.Clamp(PriceTick, 0, 1_000_000_000m),
-        TickPresets = NormalizePresets(TickPresets, DefaultTickPresets, IsTickPreset),
-        PercentPresets = NormalizePresets(PercentPresets, DefaultPercentPresets, IsPercentPreset),
+        TickPresets = TickPresets == "" ? "" : NormalizePresets(TickPresets, DefaultTickPresets, IsTickPreset),
+        PercentPresets = PercentPresets == "" ? "" : NormalizePresets(PercentPresets, DefaultPercentPresets, IsPercentPreset),
         Aggregation = Enum.IsDefined(Aggregation) ? Aggregation : PlayerAggregation.Ticks,
         TapeUnit = Enum.IsDefined(TapeUnit) ? TapeUnit : PlayerAmountUnit.Auto,
         TapeMotion = Enum.IsDefined(TapeMotion) ? TapeMotion : PlayerTapeMotion.Normal,
@@ -106,6 +124,14 @@ internal sealed record PlayerLadderSettings(int Group = 1, bool Dollars = false,
         PlayerSetting.OrderCoins => this with { OrderCoins = from.OrderCoins },
         PlayerSetting.DollarPresets => this with { DollarPresets = from.DollarPresets },
         PlayerSetting.CoinPresets => this with { CoinPresets = from.CoinPresets },
+        PlayerSetting.PriceDecimals => this with { PriceDecimals = from.PriceDecimals },
+        PlayerSetting.CompactPrices => this with { CompactPrices = from.CompactPrices },
+        PlayerSetting.TapePercent => this with { TapePercent = from.TapePercent },
+        PlayerSetting.BookFontFamily => this with { BookFontFamily = from.BookFontFamily },
+        PlayerSetting.BookScale => this with { BookScale = from.BookScale },
+        PlayerSetting.ClosePositionShortcut => this with { ClosePositionShortcut = from.ClosePositionShortcut },
+        _ when PlayerAppearance.Colors.ContainsKey(field) => Color(field) == from.Color(field) ? this :
+            this with { Colors = new Dictionary<PlayerSetting, string>(Colors ?? []) { [field] = from.Color(field) } },
         _ => this
     };
 

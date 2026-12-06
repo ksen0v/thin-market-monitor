@@ -15,7 +15,13 @@ namespace ThinMarketMonitor;
 internal sealed partial class PlayerPanel : UserControl, IDisposable
 {
     private sealed record Coin(string Key, string Label, Market[] Markets);
-    private sealed record RecordingRow(PlayerLibraryEntry Entry, string Title, string Description);
+    private sealed record RecordingRow(PlayerLibraryEntry Entry, string Title, string Description, RecordingSource[] Sources);
+    private sealed record RecordingSource(MarketSource Source)
+    {
+        public string Code => Source.Segment == Segment.Spot ? "S" : "F";
+        public string Label => $"{Source.Venue.Label()} · {(Source.Segment == Segment.Spot ? "Спот" : "Фьючерсы")}";
+        public FrameworkElement Icon => Terminal.VenueLogo(Source.Venue, 13);
+    }
     private sealed record GapRow(string Label, long? At);
     private sealed record Rate(double Value)
     {
@@ -352,8 +358,9 @@ internal sealed partial class PlayerPanel : UserControl, IDisposable
             if (disposed || generation != libraryGeneration || LibraryPage.Visibility != Visibility.Visible) return;
             Recordings.ItemsSource = entries.Select(entry => new RecordingRow(entry,
                 $"{entry.Info.Asset}    {entry.Info.Started.ToLocalTime():dd.MM.yyyy HH:mm:ss}",
-                $"{ElapsedLabel(entry.Index.Duration)}    {FileSize(entry.Bytes)}{DepthSummary(entry.Info)}    " +
-                string.Join(", ", entry.Info.Markets.Select(market => $"{market.Market.Venue.Label()} {market.Market.Source.Segment}")))).ToArray();
+                $"{ElapsedLabel(entry.Index.Duration)}    {FileSize(entry.Bytes)}{DepthSummary(entry.Info)}",
+                entry.Info.Markets.Select(market => market.Market.Source).Distinct()
+                    .Select(source => new RecordingSource(source)).ToArray())).ToArray();
             if (select != null)
             {
                 Recordings.SelectedItem = ((IEnumerable<RecordingRow>)Recordings.ItemsSource).FirstOrDefault(row => row.Entry.Info.Id == select);
@@ -418,7 +425,7 @@ internal sealed partial class PlayerPanel : UserControl, IDisposable
             settings.PlayerPreferences.Get(source.Market), tapeGaps[i].ToArray(),
             (field, next, scope) => SetLadderPreference(source.Market, field, next, scope),
             Pause, () => SetLadderVisible(i, false), (action, price, amount) => Simulate(i, action, price, amount),
-            () => CancelSimulated(i), MoveLadder)).ToArray();
+            id => CancelSimulated(i, id), () => CloseSimulatedPosition(i), MoveLadder)).ToArray();
         ladderOrder.AddRange(Enumerable.Range(0, ladders.Length));
         marketItems = entry.Info.Markets.Select((source, i) =>
         {
@@ -542,15 +549,26 @@ internal sealed partial class PlayerPanel : UserControl, IDisposable
         });
     }
 
-    private void CancelSimulated(int index)
+    private void CancelSimulated(int index, int id)
     {
         if (simulation is not { } paper) return;
         long at = position;
         RunSimulation(() =>
         {
             if (paper != simulation) return;
-            paper.Cancel(index, at);
+            paper.Cancel(index, at, id);
             ShowSimulation(index);
+        });
+    }
+
+    private void CloseSimulatedPosition(int index)
+    {
+        if (simulation is not { } paper || lastFrame == null) return;
+        long at = position;
+        var book = lastFrame.Books[index];
+        RunSimulation(() =>
+        {
+            if (paper == simulation && paper.ClosePosition(index, at, book)) ShowSimulation(index);
         });
     }
 

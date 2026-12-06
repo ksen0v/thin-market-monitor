@@ -154,6 +154,7 @@
                     </Border>
                     <Grid>
                         <ListBox x:Name="Recordings" Padding="4" BorderThickness="0"
+                                 ScrollViewer.HorizontalScrollBarVisibility="Disabled"
                                  AutomationProperties.Name="Локальная библиотека" SelectionChanged="LibrarySelectionChanged"
                                  MouseDoubleClick="LibraryDoubleClick" KeyDown="LibraryKeyDown">
                             <ListBox.ItemTemplate>
@@ -163,6 +164,24 @@
                                             <TextBlock Text="{Binding Title}" FontWeight="SemiBold"/>
                                             <TextBlock Text="{Binding Description}" Style="{StaticResource PlayerCaption}" Margin="0,4,0,0"
                                                        TextTrimming="CharacterEllipsis" ToolTip="{Binding Description}"/>
+                                            <ItemsControl ItemsSource="{Binding Sources}" Margin="0,5,0,0">
+                                                <ItemsControl.ItemsPanel>
+                                                    <ItemsPanelTemplate><WrapPanel/></ItemsPanelTemplate>
+                                                </ItemsControl.ItemsPanel>
+                                                <ItemsControl.ItemTemplate>
+                                                    <DataTemplate>
+                                                        <Border Background="{StaticResource Surface}" BorderBrush="{StaticResource Outline}"
+                                                                BorderThickness="1" CornerRadius="3" Padding="4,2" Margin="0,0,4,3"
+                                                                AutomationProperties.Name="{Binding Label}" ToolTip="{Binding Label}">
+                                                            <StackPanel Orientation="Horizontal">
+                                                                <TextBlock Text="{Binding Code}" VerticalAlignment="Center"
+                                                                           Margin="0,0,3,0" Style="{StaticResource PlayerCaption}"/>
+                                                                <ContentPresenter Content="{Binding Icon}" VerticalAlignment="Center"/>
+                                                            </StackPanel>
+                                                        </Border>
+                                                    </DataTemplate>
+                                                </ItemsControl.ItemTemplate>
+                                            </ItemsControl>
                                         </StackPanel>
                                     </Border>
                                 </DataTemplate>

@@ -40,15 +40,19 @@ internal readonly struct PlayerVolume(PlayerMarket source)
     public double EntryCost(decimal price, double size) => Inverse ? size / (double)price : size * (double)price;
     public decimal AverageEntry(double size, double cost) => (decimal)(Inverse ? size / cost : cost / size);
 
-    public PlayerSimPosition MarkPosition(PlayerSide side, double size, decimal entry, decimal? exit)
+    public double QuoteSlope(PlayerSide side, double size, decimal entry) =>
+        (side == PlayerSide.Buy ? 1 : -1) * (Inverse ? size / (double)entry : size) / ExchangeApi.PriceDenomination(Market);
+
+    public PlayerSimPosition MarkPosition(PlayerSide side, double size, decimal entry, decimal? exit, double realized)
     {
         double mark = (double)(exit ?? entry);
         int denomination = ExchangeApi.PriceDenomination(Market);
         double coins = Inverse ? size / mark : size;
-        double entryCoins = Inverse ? size / (double)entry : size;
         double? dollars = CanShowDollars ? coins * mark / denomination : null;
-        double? profit = exit is { } price
-            ? (side == PlayerSide.Buy ? 1 : -1) * entryCoins * (double)(price - entry) / denomination : null;
-        return new(side, entry, exit, coins, dollars, profit, CanShowDollars ? "$" : Market.Quote);
+        double slope = QuoteSlope(side, size, entry);
+        double? profit = exit is { } price ? realized + slope * (double)(price - entry) : null;
+        double zero = (double)entry - realized / slope;
+        decimal? breakEven = double.IsFinite(zero) && Math.Abs(zero) < (double)decimal.MaxValue ? (decimal)zero : null;
+        return new(side, entry, exit, coins, dollars, profit, CanShowDollars ? "$" : Market.Quote, breakEven);
     }
 }

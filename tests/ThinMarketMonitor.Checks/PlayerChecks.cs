@@ -129,6 +129,11 @@ internal static class PlayerChecks
         var book = new PlayerBookView([new(9.24m, 4), new(7, 5)],
             [new(9.25m, 2), new(9.49m, 3), new(9.50m, 7)], null, null);
         var options = new PlayerLadderSettings(Group: 25);
+        Check(PlayerAppearance.Price(.000378m, options with { CompactPrices = true }) == "(3)378" &&
+            PlayerAppearance.Price(2.56130m, options with { PriceDecimals = 3 }) == "2.561" &&
+            PlayerAppearance.Amount(248.12) == "248" && PlayerAppearance.Amount(.12) == "0" &&
+            PlayerAppearance.Amount(456.6) == "457" && PlayerAppearance.Amount(4600) == "4.6K" &&
+            PlayerAppearance.Amount(400_000_000) == "400M", "Prices keep their precision and both volume modes use whole amounts.");
         var grid = new PlayerPriceGrid(.01m);
         grid.Show(book, options, 21);
         Check(grid.Step == .25m && grid.Bucket(9.25m) == 9.25m && grid.Bucket(9.499m) == 9.25m &&
@@ -226,10 +231,28 @@ internal static class PlayerChecks
             preferences.Get(other).FullCell == 10_000, "A source broadcast must change only the selected field, including future instruments.");
         preferences.Set(eth, PlayerSetting.FullCell, new(FullCell: 18_000), PlayerSettingScope.Instrument);
         preferences.Set(btc, PlayerSetting.FullCell, new(FullCell: 25_000), PlayerSettingScope.All);
+        preferences.Set(btc, PlayerSetting.BestBidColor, new() { Colors = new() { [PlayerSetting.BestBidColor] = "#48AD78" } },
+            PlayerSettingScope.Source);
+        preferences.Set(btc, PlayerSetting.TapePercent, new() { TapePercent = 62 }, PlayerSettingScope.Instrument);
+        preferences.Set(btc, PlayerSetting.ClosePositionShortcut, new() { ClosePositionShortcut = new(Key.F8, ModifierKeys.Control) },
+            PlayerSettingScope.All);
+        preferences.Set(btc, PlayerSetting.BookFontFamily, new() { BookFontFamily = "Segoe UI" }, PlayerSettingScope.All);
+        preferences.Set(btc, PlayerSetting.BookScale, new() { BookScale = 75 }, PlayerSettingScope.All);
         var restored = Settings.Deserialize(JsonSerializer.Serialize(settings)).PlayerPreferences;
         Check(new[] { btc, eth, spot, other }.All(market => restored.Get(market).FullCell == 25_000) &&
             restored.Get(btc).Group == 25 && restored.Get(btc).TradeMinimum == 50,
             "An all-market broadcast must replace only that field and survive reload.");
+        Check(restored.Get(eth).Color(PlayerSetting.BestBidColor) == "#48AD78" &&
+            restored.Get(spot).Color(PlayerSetting.BestBidColor) != "#48AD78" &&
+            restored.Get(btc).TapePercent == 62 && restored.Get(eth).TapePercent == 43 &&
+            restored.Get(spot).ClosePositionShortcut == new PlayerShortcut(Key.F8, ModifierKeys.Control) &&
+            restored.Get(spot) is { BookScale: 75, BookFontFamily: "Segoe UI" },
+            "Palette scope, split, global display options and shortcut must survive settings reload.");
+        Check(PlayerAppearance.Ticker(btc) == "BTCUSDT" && PlayerAppearance.Ticker(spot) == "BTC/USDT" &&
+            PlayerAppearance.Ticker(new(Venue.KuCoin, "XBTUSDTM", "BTC", "USDT", new("contract", NativeBase: "XBT"))) == "BTCUSDT" &&
+            PlayerAppearance.Ticker(new(Venue.KuCoin, "10000REKTUSDTM", "REKT", "USDT",
+                new("contract", NativeBase: "10000REKT"))) == "10000REKTUSDT",
+            "A ladder ticker formats the market segment without dropping a contract denomination.");
     }
 
     private static async Task VerifyDepthAndTradeMinimum(PlayerLibrary library)
@@ -324,8 +347,9 @@ internal static class PlayerChecks
         Check(position.View(0, 20, exitBook)?.Position is { Entry: 105.5m, Exit: 114m, Coins: 2, Profit: 17 },
             "An equal add must move average entry halfway and PnL must use the best bid for a long.");
         Check(position.Enter(0, 30, sell, 114, .5m, exitBook) &&
-            position.View(0, 30, exitBook)?.Position is { Coins: 1.5, Profit: var profit } && Math.Abs(profit!.Value - 10.5) < .000001,
-            "A partial close must leave the average cost and PnL of the remaining lots.");
+            position.View(0, 30, exitBook)?.Position is { Coins: 1.5, Entry: 107m, Profit: var profit } &&
+            Math.Abs(profit!.Value - 17) < .000001,
+            "A partial close must keep realized PnL while updating the average cost of the remaining lots.");
         Check(position.View(0, 15, exitBook)?.Position is { Entry: 101m, Coins: 1 } &&
             position.View(0, 30, exitBook with { BookIssue = "Gap" })?.Position is { Exit: null, Profit: null },
             "Rewind must restore the position and a gap must not invent a liquidation price.");
@@ -334,6 +358,33 @@ internal static class PlayerChecks
             "Closing the long and overselling must open a short marked against the best ask.");
         Check(position.Enter(0, 50, buy, 115, .5m, exitBook) && position.View(0, 50, exitBook)?.Position == null,
             "The position disappears after a complete close.");
+
+        var scaleOut = new PlayerSimulation([spot]);
+        var entryBook = new PlayerBookView([new(94, 10)], [new(95, 10)], null, null);
+        var markBook = new PlayerBookView([new(100, 10)], [new(101, 10)], null, null);
+        Check(scaleOut.Enter(0, 10, buy, 95, 2, entryBook) &&
+            scaleOut.View(0, 10, markBook)?.Position is { Profit: 10, BreakEven: 95m },
+            "An open $200 position with $10 profit breaks even five percent below the mark.");
+        Check(scaleOut.Enter(0, 20, sell, 100, 1, markBook) &&
+            scaleOut.View(0, 20, markBook)?.Position is { Profit: 10, BreakEven: 90m, Dollars: 100 },
+            "After closing half, the same $10 total PnL spans ten percent of the remaining $100.");
+        Check(scaleOut.View(0, 20, markBook with { Bids = [new(90, 10)] })?.Position?.Profit == 0,
+            "At the updated break-even price PnL returns to zero across the entire trade.");
+        Check(scaleOut.ClosePosition(0, 30, markBook with { Bids = [new(100, .25m)] }) &&
+            scaleOut.View(0, 30, markBook)?.Position is { Coins: .75, Profit: 10 } &&
+            scaleOut.ClosePosition(0, 40, markBook) && scaleOut.View(0, 40, markBook)?.Position == null,
+            "Close position consumes recorded liquidity and leaves the unavailable part open for a later close.");
+        var shortTrade = new PlayerSimulation([spot]);
+        Check(shortTrade.Enter(0, 10, sell, 105, 2, new([new(105, 10)], [new(106, 10)], null, null)) &&
+            shortTrade.Enter(0, 20, buy, 100, 1, new([new(99, 10)], [new(100, 10)], null, null)) &&
+            shortTrade.View(0, 20, new([new(99, 10)], [new(100, 10)], null, null))?.Position is
+                { Side: PlayerSide.Sell, Profit: 10, BreakEven: 110m },
+            "Realized profit moves a partially covered short's break-even upward.");
+        Check(shortTrade.Enter(0, 30, actions[1], 120, 10, markBook) &&
+            shortTrade.Enter(0, 31, actions[1], 121, 10, markBook), "Multiple price levels can have pending limits.");
+        var limits = shortTrade.View(0, 31)?.Limits ?? [];
+        shortTrade.Cancel(0, 32, limits.Single(limit => limit.Price == 120m).Id);
+        Check(shortTrade.View(0, 32)?.Limits is [{ Price: 121m }], "Canceling a row must keep the other limit active.");
 
         static PlayerEvent Print(long at, decimal price, PlayerSide side, decimal size = 2m) =>
             new(PlayerEventKind.Prints, At: at, Prints: [new(price, size, 1, side)]);
@@ -570,6 +621,12 @@ internal static class PlayerChecks
             await Task.Delay(420);
             Click("StopRecordingButton");
             await WaitFor(() => Find<ListBox>("Recordings").Items.Count == 1);
+            var recordings = Find<ListBox>("Recordings");
+            recordings.UpdateLayout();
+            Check(Children<TextBlock>(recordings).Count(text => text.Text == "S") == 2 &&
+                Children<TextBlock>(recordings).Count(text => text.Text == "F") == 1 &&
+                Children<Image>(recordings).Count() == 3, "The library must show a segment letter and logo for each exchange segment.");
+            Capture("library-badges.png");
             Find<ListBox>("Recordings").SelectedIndex = 0;
             Click("OpenRecordingButton");
             var board = Find<Grid>("Ladders");
@@ -629,10 +686,30 @@ internal static class PlayerChecks
             Capture("simulation.png");
             Check(ladders[0].TrySimulateAt(ask, MouseButton.Right) && plot.Mark is { Pending: true, Side: PlayerSide.Sell },
                 "A right-click on ask must place a sell limit.");
-            Children<Button>(ladders[0]).Single(button => AutomationProperties.GetName(button).StartsWith("Снять"))
-                .RaiseEvent(new(ButtonBase.ClickEvent));
+            window.UpdateLayout();
+            top = Math.Floor((plot.ActualHeight - plot.VisibleRows * PlayerLadderPlot.RowHeight) / 2);
+            var hover = Enumerable.Range(0, plot.VisibleRows)
+                .Select(i => new Point(plot.ActualWidth - 8, top + (i + .5) * PlayerLadderPlot.RowHeight))
+                .First(point => plot.HoverMeasure(point) is { Distance: 0 });
+            plot.Hover(hover);
+            Check(plot.HoverMeasure(hover) is { Distance: 0, Amount: > 0, Dollars: true },
+                "The best quote has zero distance and contributes its own volume in the selected unit.");
+            var clearLimit = Enumerable.Range(0, plot.VisibleRows)
+                .Select(i => new Point(plot.TapeWidth - 4, top + (i + .5) * PlayerLadderPlot.RowHeight))
+                .First(point => plot.LimitAt(point) != null);
+            var hoverLimit = new Point(plot.ActualWidth - 8, clearLimit.Y);
+            Check(plot.HoverMeasure(hoverLimit) is { Distance: > 0, Amount: > 0, Dollars: true },
+                "A farther quote must report a cumulative distance and amount while a limit is active.");
+            plot.Hover(hoverLimit);
+            Capture("limit-and-hover.png");
+            Check(ladders[0].TryCancelAt(clearLimit), "The cross on the pending row must cancel that order.");
             Check(plot.Mark is { Pending: false } && before.SequenceEqual(SHA256.HashData(File.ReadAllBytes(path))),
                 "Canceling a simulated limit must not change the recorded file.");
+            settings.PlayerPreferences.Defaults = settings.PlayerPreferences.Defaults with { ClosePositionShortcut = new(Key.F8, ModifierKeys.None) };
+            panel.RefreshPreferences();
+            plot.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(plot), 0, Key.F8)
+                { RoutedEvent = Keyboard.PreviewKeyDownEvent });
+            Check(plot.Mark?.Position == null, "The configured shortcut must close the position in its ladder.");
             slider.Value = 0;
             await WaitFor(() => ladders.All(ladder => ladder.VisiblePrintCount == 0));
             var speed = Find<ComboBox>("Speed");
@@ -654,7 +731,7 @@ internal static class PlayerChecks
             using var bridge = new ColibriBridge(settings);
             int saves = 0;
             using var settingsPanel = new SettingsPanel(settings, new Updater(http), bridge, _ => { }, () => { }, () => { },
-                openPlayer: true, savePlayer: () => saves++);
+                openPlayer: true, savePlayer: () => { saves++; panel.RefreshPreferences(); });
             var dialog = new Window { Width = 712, Height = 661, Owner = window, Content = settingsPanel };
             dialog.Show();
             try
@@ -669,6 +746,23 @@ internal static class PlayerChecks
                     { RoutedEvent = Keyboard.LostKeyboardFocusEvent });
                 Check(settings.PlayerPreferences.Defaults.PriceTick == .01m && saves == 1, "The common settings must save on commit.");
                 settings.PlayerPreferences.Defaults = settings.PlayerPreferences.Defaults with { PriceTick = 0 };
+                var font = Children<ComboBox>(settingsPanel).Single(input => AutomationProperties.GetName(input) == "Шрифт стакана");
+                font.SelectedIndex = 1;
+                var zoom = Children<TextBox>(settingsPanel).Single(input => AutomationProperties.GetName(input) == "Масштаб стаканов, %");
+                zoom.Text = "75";
+                zoom.RaiseEvent(new KeyboardFocusChangedEventArgs(Keyboard.PrimaryDevice, 0, zoom, settingsPanel)
+                    { RoutedEvent = Keyboard.LostKeyboardFocusEvent });
+                var liveBooks = Children<PlayerLadder>(panel).ToArray();
+                Check(font.SelectedValue is string family && liveBooks.Length == 3 && liveBooks.All(ladder =>
+                    Children<PlayerLadderPlot>(ladder).Single() is { Options.BookScale: 75 } plot && plot.BookFont.Source == family &&
+                    ladder.Children.OfType<DockPanel>().Single().LayoutTransform is ScaleTransform { ScaleX: .75, ScaleY: .75 } &&
+                    Children<Button>(ladder).Single(button => AutomationProperties.GetName(button).StartsWith("Настройки стакана"))
+                        .Content is System.Windows.Shapes.Path),
+                    "Changing the global font and zoom updates every ladder and its vector settings button.");
+                font.SelectedIndex = 0;
+                zoom.Text = "85";
+                zoom.RaiseEvent(new KeyboardFocusChangedEventArgs(Keyboard.PrimaryDevice, 0, zoom, settingsPanel)
+                    { RoutedEvent = Keyboard.LostKeyboardFocusEvent });
                 CaptureElement(settingsPanel, "player-settings.png");
             }
             finally { dialog.Close(); }
@@ -703,7 +797,7 @@ internal static class PlayerChecks
             await WaitFor(() => books.All(book => Children<PlayerLadderPlot>(book).Single().Center.HasValue));
             Capture("all-markets.png");
 
-            var settingsForGrid = new PlayerLadderSettings(Group: 25, TradeMinimum: 1000);
+            var settingsForGrid = new PlayerLadderSettings(Group: 25, TradeMinimum: 1000, FullCell: 160);
             var plot = new PlayerLadderPlot(sources[0], .01m, settingsForGrid);
             var traceWindow = new Window { Width = 370, Height = 546, Owner = window, Content = plot };
             plot.ShowBook(new([new(9.24m, 4), new(7, 5)], [new(9.25m, 2), new(9.49m, 3), new(9.50m, 7)], null, null), settingsForGrid);
@@ -728,6 +822,13 @@ internal static class PlayerChecks
                 int stride = bitmap.PixelWidth * 4;
                 var pixels = new byte[bitmap.PixelHeight * stride];
                 bitmap.CopyPixels(pixels, stride, 0);
+                int volumeRow = Enumerable.Range(0, plot.VisibleRows).Single(i =>
+                    plot.LevelAt(new Point(plot.ActualWidth - 8, top + (i + .5) * PlayerLadderPlot.RowHeight))?.Lower == 9.50m);
+                int midY = (int)(top + (volumeRow + .5) * PlayerLadderPlot.RowHeight);
+                int edge = (int)plot.TapeWidth;
+                Check(pixels[midY * stride + (edge + 24) * 4 + 2] == 145 &&
+                    pixels[midY * stride + (edge + 65) * 4 + 2] == 57,
+                    "The partial volume bar must start at the left of the cell and fill to the right.");
                 bool[] trace = Enumerable.Range(0, (int)plot.ActualWidth / 3).Select(x => Enumerable.Range(0, bitmap.PixelHeight)
                     .Any(y => pixels[y * stride + x * 4 + 2] > 45)).ToArray();
                 Check(trace.Skip(45).Take(45).All(value => value), "Filtered trades must paint a connected trace across the tape.");

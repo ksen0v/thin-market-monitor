@@ -9,7 +9,7 @@ internal sealed class PlayerTapeSeries
     public IReadOnlyList<TracePoint> Trace => trace;
 
     internal readonly record struct Tick(PlayerTapeRow Row, long From, decimal Low, decimal High, decimal OlderBucket,
-        double Amount, double Dollars, int Count, int Levels, bool Hidden = false);
+        double Amount, double Dollars, double Coins, int Count, int Levels, bool Hidden = false);
     internal readonly record struct TracePoint(PlayerTapeRow Row, Tick? Visible);
 
     public void Read(IEnumerable<PlayerTapeRow> trades, long at, Func<decimal, decimal> bucketOf, PlayerLadderSettings options,
@@ -30,20 +30,21 @@ internal sealed class PlayerTapeSeries
             var print = row.Print;
             double size = volume.Amount(print.Price, print.Size, unit);
             double dollars = volume.Dollars(print.Price, print.Size);
+            double coins = volume.Coins(print.Price, print.Size);
             decimal bucket = bucketOf(print.Price);
             if (current is { } prior && CanJoin(prior, row, bucket, stack) && crossesGap?.Invoke(row.At, prior.From) != true)
             {
                 current = prior with
                 {
                     From = row.At, Low = Math.Min(prior.Low, bucket), High = Math.Max(prior.High, bucket), OlderBucket = bucket,
-                    Amount = prior.Amount + size, Dollars = prior.Dollars + dollars, Count = prior.Count + 1,
+                    Amount = prior.Amount + size, Dollars = prior.Dollars + dollars, Coins = prior.Coins + coins, Count = prior.Count + 1,
                     Levels = prior.Levels + (prior.OlderBucket == bucket ? 0 : 1)
                 };
                 members.Add(row);
                 continue;
             }
             if (current is { } finished) Append(finished);
-            current = new(row, row.At, bucket, bucket, bucket, size, dollars, 1, 1);
+            current = new(row, row.At, bucket, bucket, bucket, size, dollars, coins, 1, 1);
             members.Clear();
             members.Add(row);
         }

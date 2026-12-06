@@ -15,7 +15,7 @@ internal sealed partial class SettingsPanel
     private string? capture;
     private Button? captureButton;
     private TextBlock? shortcutStatus;
-    public bool CapturingShortcut => capture != null;
+    public bool CapturingShortcut => capture != null || playerOptionsEditor?.CapturingShortcut == true;
 
     private StackPanel Modules()
     {
