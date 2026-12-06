@@ -45,6 +45,8 @@ internal sealed class DensityOptions
     public bool IgnoreLadders { get; set; }
     public bool HideLeveragedTokens { get; set; }
     public bool HideStocksAndFunds { get; set; }
+    public bool HideStablecoins { get; set; }
+    public bool HideCurrencies { get; set; }
 
     internal ListingRule SourceRule(MarketSource source) => ExcludedSources?.Contains(source) == true
         ? ListingRule.Exclude
@@ -52,8 +54,13 @@ internal sealed class DensityOptions
     internal bool Scans(MarketSource source) => SourceRule(source) == ListingRule.Require;
     internal MarketSource[] EnabledSources() => MarketSource.All.Where(Scans).ToArray();
 
-    internal bool ShowsMarket(Market market) => (!HideLeveragedTokens || !market.IsLeveragedToken) &&
-        (!HideStocksAndFunds || !market.IsStockOrFund);
+    internal MarketKind HiddenKinds => (HideLeveragedTokens ? MarketKind.LeveragedToken : MarketKind.None) |
+        (HideStocksAndFunds ? MarketKind.StockOrFund | MarketKind.Index : MarketKind.None) |
+        (HideStablecoins ? MarketKind.Stablecoin : MarketKind.None) |
+        (HideCurrencies ? MarketKind.Currency : MarketKind.None);
+
+    internal MarketKind ExcludedKinds(Market market) => HiddenKinds & market.Kinds;
+    internal bool ShowsMarket(Market market) => ExcludedKinds(market) == MarketKind.None;
 
     internal bool NeedsCatalog(MarketSource source) =>
         Scans(source) || SourceRule(source) == ListingRule.Exclude && MarketSource.All.Any(Scans);

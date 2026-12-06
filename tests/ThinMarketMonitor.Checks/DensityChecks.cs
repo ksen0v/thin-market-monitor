@@ -127,7 +127,7 @@ internal static class DensityChecks
             Popup = true, Venues = { [Venue.Bybit] = Rule with { MinSeconds = 0 } }
         };
         var other = Market with { Base = "OTHER", Symbol = "OTHERUSDT" };
-        var bybitPerp = Market with { Contract = new("linear", Perpetual: true), Identifiers = new(StockOrFund: true) };
+        var bybitPerp = Market with { Contract = new("linear", Perpetual: true), Identifiers = new(Kinds: MarketKind.StockOrFund) };
         var binancePerp = bybitPerp with { Venue = Venue.Binance, Contract = new("usdm", Perpetual: true), Identifiers = null };
         var catalogs = new Dictionary<MarketSource, Catalog>
         {
@@ -245,22 +245,24 @@ internal static class DensityChecks
         var api = new ExchangeApi(http);
         var source = new MarketSource(Venue.Gate);
         var catalog = await api.LoadCatalog(source, CancellationToken.None);
-        Require(catalog.Error == null && catalog.Markets.Count == 7, "all active Gate pairs load before density exclusions");
+        Require(catalog.Error == null && catalog.Markets.Count == 13, "all active Gate pairs load before density exclusions");
         var settings = Settings.Deserialize("{}");
         var options = settings.Densities;
-        Require(!options.HideLeveragedTokens && !options.HideStocksAndFunds && !options.IgnoreLadders &&
+        Require(!options.HideLeveragedTokens && !options.HideStocksAndFunds && !options.HideStablecoins && !options.HideCurrencies && !options.IgnoreLadders &&
             catalog.Markets.All(options.ShowsMarket), "new density filters are opt-in for existing settings");
         options.HideLeveragedTokens = true;
         Require(catalog.Markets.Where(market => !options.ShowsMarket(market)).Select(market => market.Base).SequenceEqual(["BTC3S"]),
             "the leveraged-token switch uses product metadata and preserves an unrelated symbol ending in 3S");
         options.HideStocksAndFunds = true;
         options.IgnoreLadders = true;
-        Require(catalog.Markets.Where(options.ShowsMarket).Select(market => market.Base).SequenceEqual(["TEST3S", "XAUT"]) &&
+        Require(catalog.Markets.Where(options.ShowsMarket).Select(market => market.Base)
+            .SequenceEqual(["TEST3S", "XAUT", "GBP", "CAD", "JPYC", "USDC", "ETH", "BTC"]) &&
             catalog.Markets.All(settings.ShowsOverviewMarket) && catalog.Markets.All(settings.ShowsSignalMarket),
             "stock and ETF metadata excludes the three Gate examples and SPYON only from densities");
+        options.HideStablecoins = options.HideCurrencies = true;
         var restored = Settings.Deserialize(JsonSerializer.Serialize(settings)).Densities;
-        Require(restored.HideLeveragedTokens && restored.HideStocksAndFunds && restored.IgnoreLadders,
-            "the three independent filters are persisted");
+        Require(restored.HideLeveragedTokens && restored.HideStocksAndFunds && restored.HideStablecoins && restored.HideCurrencies &&
+            restored.IgnoreLadders, "all independent filters are persisted");
         handler.MetadataUnavailable = true;
         var refreshed = await api.LoadCatalog(source, CancellationToken.None);
         Require(refreshed.Error == null && refreshed.Markets.SequenceEqual(catalog.Markets),
@@ -275,9 +277,64 @@ internal static class DensityChecks
             """);
         Require(products.RootElement.EnumerateArray().Select(row => ExchangeApi.DecodeContract(Venue.Binance, "usdm", row)!.IsStockOrFund)
             .SequenceEqual([true, false, false]), "stock futures are distinguished from crypto and metals");
-        using var categories = JsonDocument.Parse("""[["xyz:AAPL","stocks"],["xyz:XYZ100","indices"],["io:AMD","stock"],["SPX","crypto"]]""");
-        Require(ExchangeApi.DecodeHyperStockSymbols(categories.RootElement).SequenceEqual(["xyz:AAPL", "io:AMD"]),
+        using var categories = JsonDocument.Parse("""[["xyz:AAPL","stocks"],["km:US500","indices"],["xyz:JPY","fx"],["SPX","crypto"]]""");
+        Require(ExchangeApi.DecodeHyperPerpKinds(categories.RootElement).SequenceEqual([
+            ("xyz:AAPL", MarketKind.StockOrFund), ("km:US500", MarketKind.Index), ("xyz:JPY", MarketKind.Currency)]),
             "Hyperliquid classification uses exact namespaced markets from its category feed");
+
+        var gate = new MarketSource(Venue.Gate, Segment.Futures);
+        var index = Contract(Venue.Gate, "futures/usdt", """{"name":"US30_USDT","in_delisting":false,"type":"direct","quanto_multiplier":"1","contract_type":"indices"}""");
+        var mexcIndex = Contract(Venue.Mexc, "contract", """{"symbol":"US30_USDT","baseCoin":"US30","quoteCoin":"USDT","state":0,"contractSize":1,"conceptPlate":["mc-trade-zone-Stock","mc-trade-zone-stockindex","mc-trade-zone-tradfi"]}""");
+        var mexcEtf = Contract(Venue.Mexc, "contract", """{"symbol":"SPY_USDT","baseCoin":"SPY","quoteCoin":"USDT","state":0,"contractSize":1,"conceptPlate":["mc-trade-zone-Stock","mc-trade-zone-stockindex"]}""");
+        var mexcFx = Contract(Venue.Mexc, "contract", """{"symbol":"JPY_USDT","baseCoin":"JPY","quoteCoin":"USDT","state":0,"contractSize":1,"conceptPlate":["mc-trade-zone-tradfi","mc-trade-zone-Forex"]}""");
+        Require(index.Kinds == MarketKind.Index && mexcIndex.Kinds == MarketKind.Index && mexcEtf.Kinds == MarketKind.StockOrFund &&
+            mexcFx.Kinds == MarketKind.Currency, "Gate and MEXC index, ETF and FX metadata match real catalog examples");
+
+        using var monitor = new DensityMonitor(api);
+        var catalogs = new Dictionary<MarketSource, Catalog> { [source] = catalog, [gate] = new([index]) };
+        options.SetSourceRule(source, ListingRule.Require);
+        var jpyc = catalog.Markets.Single(m => m.Base == "JPYC");
+        options.Block(jpyc);
+        monitor.Configure(options, catalogs);
+        Require(reasons("JPYC") == (MarketKind.Stablecoin | MarketKind.Currency) && reasons("USDC") == MarketKind.Stablecoin &&
+            reasons("GBP") == MarketKind.Currency && reasons("BTC3S") == MarketKind.LeveragedToken &&
+            reasons("CAD") == MarketKind.None && reasons("US30") == MarketKind.None &&
+            targets().Count == 5 && targets().IsSupersetOf(["Gate:ETH_USDC", "Gate:BTC_USDT"]),
+            "active catalogs include all automatic reasons and preserve ordinary USDC and USDT targets");
+        options.SetSourceRule(gate, ListingRule.Require);
+        monitor.Configure(options, catalogs);
+        Require(reasons("US30") == MarketKind.Index, "enabling a futures source lists its excluded index");
+        options.HideStablecoins = false;
+        monitor.Configure(options, catalogs);
+        Require(reasons("JPYC") == MarketKind.Currency && reasons("USDC") == MarketKind.None &&
+            targets().Contains("Gate:USDC_USDT"), "disabling the stablecoin filter restores USDC and keeps the other reason");
+        options.HideCurrencies = false;
+        monitor.Configure(options, catalogs);
+        Require(reasons("JPYC") == MarketKind.None && options.Blacklist.Contains("JPYC") && !targets().Contains(jpyc.Key),
+            "turning off both categories preserves the independent manual exclusion");
+        options.SetSourceRule(gate, ListingRule.Ignore);
+        monitor.Configure(options, catalogs);
+        Require(reasons("US30") == MarketKind.None, "disabling a source removes its automatic exclusions");
+        catalogs[source] = new(catalog.Markets.Where(m => m.Base != "BTC3S").ToArray());
+        monitor.Configure(options, catalogs);
+        Require(reasons("BTC3S") == MarketKind.None && monitor.AutomaticBlacklist.Count == 4,
+            "a changed active catalog updates the blacklist before trade or order-book activity");
+
+        MarketKind reasons(string asset) => monitor.AutomaticBlacklist.SingleOrDefault(row => row.Market.Base == asset)?.Reasons ?? MarketKind.None;
+        HashSet<string> targets()
+        {
+            const BindingFlags fields = BindingFlags.Instance | BindingFlags.NonPublic;
+            var scans = (System.Collections.IDictionary)typeof(DensityMonitor).GetField("scans", fields)!.GetValue(monitor)!;
+            var scan = scans[Venue.Gate]!;
+            var snapshot = scan.GetType().GetField("targetSet", fields)!.GetValue(scan)!;
+            var index = (System.Collections.IDictionary)snapshot.GetType().GetProperty("ByKey")!.GetValue(snapshot)!;
+            return index.Keys.Cast<string>().ToHashSet(StringComparer.Ordinal);
+        }
+        static Market Contract(Venue venue, string product, string payload)
+        {
+            using var json = JsonDocument.Parse(payload);
+            return ExchangeApi.DecodeContract(venue, product, json.RootElement)!;
+        }
     }
 
     private sealed class GateClassification : HttpMessageHandler
@@ -294,7 +351,9 @@ internal static class DensityChecks
                   {"currency":"AVGOG","category":["gstocks","stocks"]},
                   {"currency":"AXTIG","category":["gstocks","stocks"]},
                   {"currency":"SPYON","category":["stocks","ondo-stocks"]},
-                  {"currency":"XAUT","category":["metals"]}
+                  {"currency":"XAUT","category":["metals"]},
+                  {"currency":"GBP","name":"Pound Sterling"},
+                  {"currency":"CAD","name":"Caduceus Protocol"}
                 ]
                 """ : """
                 [
@@ -304,7 +363,13 @@ internal static class DensityChecks
                   {"id":"AVGOG_USDT","base":"AVGOG","base_name":"Broadcom","quote":"USDT","trade_status":"tradable"},
                   {"id":"AXTIG_USDT","base":"AXTIG","base_name":"AXT, Inc.","quote":"USDT","trade_status":"tradable"},
                   {"id":"SPYON_USDT","base":"SPYON","base_name":"SPDR S&P 500 ETF Ondo Tokenized","quote":"USDT","trade_status":"tradable"},
-                  {"id":"XAUT_USDT","base":"XAUT","base_name":"Tether Gold","quote":"USDT","trade_status":"tradable"}
+                  {"id":"XAUT_USDT","base":"XAUT","base_name":"Tether Gold","quote":"USDT","trade_status":"tradable"},
+                  {"id":"GBP_USDT","base":"GBP","quote":"USDT","trade_status":"tradable"},
+                  {"id":"CAD_USDT","base":"CAD","quote":"USDT","trade_status":"tradable"},
+                  {"id":"JPYC_USDT","base":"JPYC","quote":"USDT","trade_status":"tradable"},
+                  {"id":"USDC_USDT","base":"USDC","quote":"USDT","trade_status":"tradable"},
+                  {"id":"ETH_USDC","base":"ETH","quote":"USDC","trade_status":"tradable"},
+                  {"id":"BTC_USDT","base":"BTC","quote":"USDT","trade_status":"tradable"}
                 ]
                 """) });
         }
@@ -567,15 +632,29 @@ internal static class DensityChecks
             await Layout();
             int beforeChanges = changes;
             foreach (string label in new[] { "Скрывать двусторонние серии заявок",
-                         "Исключать токены с плечом (3L, 3S, 5L, 5S)", "Исключать акции и фонды (ETF)" })
+                         "Исключать токены с плечом (3L, 3S, 5L, 5S)", "Исключать акции, ETF и индексы",
+                         "Исключать стейблкоины", "Исключать валюты и FX" })
             {
                 var toggle = VisualChildren(dialog).OfType<CheckBox>().Single(item => item.IsVisible && Equals(item.Content, label));
                 Require(toggle.IsChecked == false, "density filter starts disabled");
                 toggle.IsChecked = true;
                 toggle.RaiseEvent(new RoutedEventArgs(CheckBox.ClickEvent));
             }
-            Require(options.IgnoreLadders && options.HideLeveragedTokens && options.HideStocksAndFunds && changes == beforeChanges + 3,
+            Require(options.IgnoreLadders && options.HideLeveragedTokens && options.HideStocksAndFunds && options.HideStablecoins &&
+                options.HideCurrencies && changes == beforeChanges + 5,
                 "density settings save each independent switch");
+            var currency = new Market(Venue.Kraken, "JPYCUSD", "JPYC", "USD",
+                Identifiers: new(Kinds: MarketKind.Currency | MarketKind.Stablecoin));
+            dialog.UpdateDensityBlacklist([new(currency, options.ExcludedKinds(currency))]);
+            Click(blacklist);
+            await Layout();
+            var auto = VisualChildren(dialog).OfType<ListBox>().Single(list =>
+                AutomationProperties.GetName(list) == "Автоматические исключения плотностей");
+            Require(auto.IsVisible && auto.Items[0] is string text && text.Contains("JPYC/USD · Kraken · Spot", StringComparison.Ordinal) &&
+                text.Contains("Стейблкоин · Валюта или FX", StringComparison.Ordinal),
+                "the settings blacklist shows the exact instrument and both automatic reasons");
+            dialog.UpdateDensityBlacklist([]);
+            Require(!auto.IsVisible && options.Blacklist.Length == 0, "the automatic section refreshes independently of manual entries");
 
             var plot = new CandlePlot(() => new(System.Windows.Input.Key.F));
             window.Content = plot;

@@ -19,7 +19,11 @@ internal sealed partial class SettingsPanel
         AddOption("Скрывать двусторонние серии заявок", options.IgnoreLadders, value => options.IgnoreLadders = value,
             "Похожие по размеру заявки с регулярным шагом по обе стороны рыночной цены.");
         AddOption("Исключать токены с плечом (3L, 3S, 5L, 5S)", options.HideLeveragedTokens, value => options.HideLeveragedTokens = value);
-        AddOption("Исключать акции и фонды (ETF)", options.HideStocksAndFunds, value => options.HideStocksAndFunds = value);
+        AddOption("Исключать акции, ETF и индексы", options.HideStocksAndFunds, value => options.HideStocksAndFunds = value);
+        AddOption("Исключать стейблкоины", options.HideStablecoins, value => options.HideStablecoins = value,
+            "Проверяется базовый актив инструмента.");
+        AddOption("Исключать валюты и FX", options.HideCurrencies, value => options.HideCurrencies = value,
+            "Национальные валюты, валютные контракты и токены, привязанные к валютам вроде JPY, GBP и EUR.");
         AddDiagnostic(panel, "Мигание определяется по повторному исчезновению уровня. Зеркальные уровни — три и более пары близких по сумме уровней по обе стороны спреда.");
 
         var venues = MarketSource.All.Select(source => source.Venue).Distinct().ToArray();

@@ -16,9 +16,15 @@ public partial class MainWindow
         .OrderByDescending(entry => settings.Densities.Scans(entry.Key))
         .SelectMany(entry => entry.Value.Markets.Where(ExchangeApi.SupportsDensity));
 
-    private void DensitySettingsChanged()
+    private void ConfigureDensities()
     {
         densityMonitor.Configure(settings.Densities, catalogs);
+        settingsPanel?.UpdateDensityBlacklist(densityMonitor.AutomaticBlacklist);
+    }
+
+    private void DensitySettingsChanged()
+    {
+        ConfigureDensities();
         notifications.SettingsChanged();
         RefreshDensities();
         Save();

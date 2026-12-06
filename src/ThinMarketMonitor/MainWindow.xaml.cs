@@ -156,7 +156,7 @@ public partial class MainWindow : Window, IDisposable
         RefreshDiagnostics();
         if (startMonitoring) Loaded += async (_, _) =>
         {
-            densityMonitor.Configure(settings.Densities, catalogs);
+            ConfigureDensities();
             if (!watchingNetwork)
             {
                 NetworkChange.NetworkAddressChanged += NetworkAddressChanged;
@@ -568,7 +568,7 @@ public partial class MainWindow : Window, IDisposable
                     catalogs[v] = catalog;
                     if (playerWorkspace) playerPanel?.SetCatalogs(catalogs);
                     if (settings.PriceAlerts.Any(alert => alert.Source == v)) RefreshPriceAlertMarkets();
-                    if (settings.Densities.NeedsCatalog(v)) densityMonitor.Configure(settings.Densities, catalogs);
+                    if (settings.Densities.NeedsCatalog(v)) ConfigureDensities();
                     listingRulesPanel?.RefreshCatalogStatus();
                     RefreshOverview();
                     if (v.Segment == Segment.Spot || settings.Rule(v) != ListingRule.Ignore) ApplyFilter(false);
@@ -825,6 +825,7 @@ public partial class MainWindow : Window, IDisposable
             SetPriceAlertEnabled, RemovePriceAlert, OpenPriceAlertInColibri, openPriceAlerts,
             () => { playerPanel?.RefreshPreferences(); Save(); }, playerWorkspace);
         settingsPanel.UpdateQuoteChoices(OverviewSourceQuotes());
+        settingsPanel.UpdateDensityBlacklist(densityMonitor.AutomaticBlacklist);
         settingsPanel.UpdateFilter(CatalogStatus.Text);
         ShowDialog(settingsPanel);
         FitSettingsDialog();

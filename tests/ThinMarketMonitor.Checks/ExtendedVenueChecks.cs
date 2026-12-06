@@ -76,9 +76,8 @@ internal static class ExtendedVenueChecks
         var sources = new Dictionary<MarketSource, Catalog> { [kraken[0].Source] = new(kraken), [perps[0].Source] = new(perps) };
         var results = ListingFilter.Apply(sources, source => source.Venue is Venue.Kraken or Venue.Hyperliquid &&
             sources.ContainsKey(source) ? ListingRule.Require : ListingRule.Ignore);
-        Check(results.Markets.Count == 4 && results.Markets.All(m => m.ListingAsset == "BTC") &&
-            results.Markets.Select(m => m.Key).Distinct().Count() == 4 && results.Markets.Any(m => m.Quote == "USDC"),
-            "listing intersection uses the asset and leaves USDT, USDC, USD and futures distinct");
+        Check(results.Markets.ToHashSet().SetEquals(kraken.Concat(perps)),
+            "signal sources preserve their distinct assets, USDT, USDC, USD, and futures");
         Check(ExtendedStreams.ChunkSize(Venue.Weex) == 100 && HyperliquidStream.SubscriptionLimit < 1000 &&
             MarketSource.All.Count(s => s.Venue.Extended()) == 10 && Settings.Deserialize("{}").Rule(new(Venue.Weex)) == ListingRule.Ignore,
             "new sources are neutral and configured per-venue channel bounds apply");

@@ -8,6 +8,7 @@ namespace ThinMarketMonitor;
 
 internal sealed record DensityVenueStatus(Venue Venue, int Markets, int Sampled, int Failed, int Limited,
     long CycleSeconds, string? Error);
+internal sealed record DensityMarketExclusion(Market Market, MarketKind Reasons);
 
 internal sealed class DensityMonitor(ExchangeApi api) : IDisposable
 {
@@ -19,6 +20,7 @@ internal sealed class DensityMonitor(ExchangeApi api) : IDisposable
     });
     private bool disposed;
     public IReadOnlyList<MarketSource> PendingCatalogs { get; private set; } = [];
+    public IReadOnlyList<DensityMarketExclusion> AutomaticBlacklist { get; private set; } = [];
 
     public void Configure(DensityOptions options, IReadOnlyDictionary<MarketSource, Catalog> catalogs)
     {
@@ -26,6 +28,15 @@ internal sealed class DensityMonitor(ExchangeApi api) : IDisposable
         var sources = options.EnabledSources();
         foreach (var (source, catalog) in catalogs)
             if (catalog.Error == null) lastCatalogs[source] = catalog;
+        DensityMarketExclusion[] automatic = options.HiddenKinds == MarketKind.None ? [] : sources
+            .SelectMany(source => catalogs.GetValueOrDefault(source) is { Error: null } catalog ? catalog.Markets : [])
+            .Select(market => new DensityMarketExclusion(market, options.ExcludedKinds(market)))
+            .Where(entry => entry.Reasons != MarketKind.None)
+            .DistinctBy(entry => entry.Market.Key, StringComparer.Ordinal)
+            .OrderBy(entry => entry.Market.Ticker, StringComparer.OrdinalIgnoreCase)
+            .ThenBy(entry => entry.Market.Venue).ThenBy(entry => entry.Market.Source.Segment)
+            .ThenBy(entry => entry.Market.Symbol, StringComparer.Ordinal).ToArray();
+        if (!AutomaticBlacklist.SequenceEqual(automatic)) AutomaticBlacklist = automatic;
         var eligible = ListingFilter.CollectSources(catalogs, sources, options.ExcludedSources, lastCatalogs);
         PendingCatalogs = eligible.Missing;
         var blocked = options.Blacklist.ToHashSet(StringComparer.Ordinal);
@@ -91,6 +102,7 @@ internal sealed class DensityMonitor(ExchangeApi api) : IDisposable
         disposed = true;
         foreach (var scan in scans.Values) scan.Dispose();
         scans.Clear();
+        AutomaticBlacklist = [];
         notices.Writer.TryComplete();
     }
 

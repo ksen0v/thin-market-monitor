@@ -29,9 +29,12 @@ internal static class Venues
     public static bool PlayerOnly(this Venue venue) => venue is Venue.Aster or Venue.BitMart;
 }
 
+[Flags]
+internal enum MarketKind { None = 0, LeveragedToken = 1, StockOrFund = 2, Index = 4, Stablecoin = 8, Currency = 16 }
+
 internal sealed record MarketIdentifiers(string? Rest = null, string? Stream = null, string? ListingAsset = null,
     string? Collateral = null, string? Display = null, bool TrustedUsdQuote = true, bool LeveragedToken = false,
-    string? ColibriSymbol = null, bool StockOrFund = false);
+    string? ColibriSymbol = null, MarketKind Kinds = MarketKind.None);
 
 internal record Market(Venue Venue, string Symbol, string Base, string Quote, Contract? Contract = null, MarketIdentifiers? Identifiers = null)
 {
@@ -43,7 +46,10 @@ internal record Market(Venue Venue, string Symbol, string Base, string Quote, Co
     public string RestSymbol => Identifiers?.Rest ?? Symbol;
     public string StreamSymbol => Identifiers?.Stream ?? Symbol;
     public bool IsLeveragedToken => Contract == null && Identifiers?.LeveragedToken == true;
-    public bool IsStockOrFund => Identifiers?.StockOrFund == true || ListingAsset.StartsWith("equity:", StringComparison.Ordinal);
+    public MarketKind Kinds => (Identifiers?.Kinds ?? MarketKind.None) |
+        (IsLeveragedToken ? MarketKind.LeveragedToken : MarketKind.None) |
+        (ListingAsset.StartsWith("equity:", StringComparison.Ordinal) ? MarketKind.StockOrFund : MarketKind.None);
+    public bool IsStockOrFund => Kinds.HasFlag(MarketKind.StockOrFund);
     public string Label => $"{Ticker} · {Source.Label}" + (Venue == Venue.Alpha ? $" · {Symbol}" : "");
     public bool Streaming => Contract?.Streaming != false;
     public double Turnover(double quantity, double price) => Contract?.Unit == QuantityUnit.Quote
@@ -407,12 +413,12 @@ internal static class ListingFilter
 
         var required = marked.Where(v => EffectiveRule(v) == ListingRule.Require).ToArray();
         var excluded = marked.Where(v => EffectiveRule(v) == ListingRule.Exclude).ToArray();
-        var sources = source is { } selected ? [selected] : required.Length > 0 ? required :
-            catalogs.Keys.Where(v => v.Segment == Segment.Spot && !excluded.Contains(v)).ToArray();
-        var matching = Matching(catalogs, sources, required, excluded);
-        if (source.HasValue) return new(matching.ToArray(), []);
+        if (source is { } selected) return new(Matching(catalogs, [selected], required, excluded).ToArray(), []);
+        bool useSelectedSources = required.Length > 0;
+        var matching = useSelectedSources ? CollectSources(catalogs, required, excluded).Markets :
+            Matching(catalogs, catalogs.Keys.Where(v => v.Segment == Segment.Spot && !excluded.Contains(v)), required, excluded);
         return new(matching
-            .GroupBy(m => (m.ListingAsset, m.Source.Segment))
+            .GroupBy(m => (m.ListingAsset, m.Source.Segment, Venue: useSelectedSources ? m.Venue : (Venue?)null))
             .SelectMany(group =>
             {
                 var ranked = group.OrderByDescending(m => m.Streaming).ThenBy(m => QuoteRank(m.Quote))
@@ -421,7 +427,7 @@ internal static class ListingFilter
                 return stablePairs.Length == 0 ? ranked.Take(1) : stablePairs;
             })
             .OrderBy(m => m.Base, StringComparer.Ordinal).ThenBy(m => m.Source.Segment)
-            .ThenBy(m => QuoteRank(m.Quote)).ThenBy(m => m.Symbol, StringComparer.Ordinal).ToArray(), []);
+            .ThenBy(m => QuoteRank(m.Quote)).ThenBy(m => m.Symbol, StringComparer.Ordinal).ThenBy(m => m.Venue).ToArray(), []);
     }
 
     internal static FilterResult CollectSources(IReadOnlyDictionary<MarketSource, Catalog> catalogs,

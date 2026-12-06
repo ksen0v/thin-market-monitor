@@ -31,7 +31,7 @@ internal sealed partial class ExchangeApi
         };
         var lists = await Task.WhenAll(feeds.Select(async feed =>
         {
-            var stocks = venue == Venue.Bitget ? BitgetStockSymbols(feed.Product, ct) : null;
+            var kinds = venue == Venue.Bitget ? BitgetInstrumentKinds(feed.Product, ct) : null;
             string cursor = "";
             var seen = new HashSet<string>();
             var markets = new List<Market>();
@@ -54,9 +54,9 @@ internal sealed partial class ExchangeApi
                 if (cursor.Length > 0 && (!seen.Add(cursor) || seen.Count > 30))
                     throw new JsonException("Неполная пагинация фьючерсов Bybit");
             } while (cursor.Length > 0);
-            if (stocks == null) return markets;
-            var identified = await stocks;
-            return markets.Select(market => identified.Contains(market.Symbol) ? MarkStockFund(market) : market);
+            if (kinds == null) return markets;
+            var identified = await kinds;
+            return markets.Select(market => WithMarketKinds(market, identified.GetValueOrDefault(market.Symbol)));
         }));
         return Validate(lists.SelectMany(x => x));
     }
@@ -141,10 +141,10 @@ internal sealed partial class ExchangeApi
             Venue.Gate => stream,
             _ => false
         };
-        bool stockFund = ContractIsStockFund(venue, row, baseCoin);
+        var kinds = ContractKinds(venue, row, baseCoin);
         return new(venue, symbol, Underlying(venue, baseCoin), quote, new(product,
             double.IsFinite(multiplier) && multiplier > 0 ? multiplier : 0, unit, stream, perpetual, baseCoin),
-            listingAsset == null && !stockFund ? null : new(ListingAsset: listingAsset, StockOrFund: stockFund))
+            listingAsset == null && kinds == MarketKind.None ? null : new(ListingAsset: listingAsset, Kinds: kinds))
             { PriceTick = MarketPriceTick.Read(venue, false, row) };
     }
 

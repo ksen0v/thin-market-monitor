@@ -143,7 +143,10 @@ var rules = new Dictionary<Venue, ListingRule>
 };
 Require(ListingFilter.Apply(catalogsFixture, rules).Markets.SequenceEqual([ku]), "required minus three excludes; ignored Gate");
 rules[Venue.Gate] = ListingRule.Require;
-Require(ListingFilter.Apply(catalogsFixture, rules).Markets.SequenceEqual([ku]), "intersection");
+var gateOnly = new Market(Venue.Gate, "GATE_USDT", "GATE", "USDT");
+catalogsFixture[Venue.Gate] = new([gate, gateOnly, binance with { Venue = Venue.Gate }]);
+Require(ListingFilter.Apply(catalogsFixture, rules).Markets.ToHashSet().SetEquals([ku, gate, gateOnly]),
+    "signal venues are additive, shared markets are separate and exclusions apply to both venues");
 catalogsFixture[Venue.Binance] = new([], "unavailable");
 var incomplete = ListingFilter.Apply(catalogsFixture, rules);
 Require(incomplete.Markets.Count == 0 && incomplete.Missing.SequenceEqual([new MarketSource(Venue.Binance)]), "unknown exclusion fails closed");
@@ -171,6 +174,20 @@ Require(ListingFilter.Apply(split, s => s == futBin ? ListingRule.Require : List
     "positive futures can select the actual contract");
 var spotBybit = new MarketSource(Venue.Bybit);
 var futBybit = new MarketSource(Venue.Bybit, Segment.Futures);
+var futGate = new MarketSource(Venue.Gate, Segment.Futures);
+var gateFuture = new Market(Venue.Gate, "PTB_USDT", "PTB", "USDT", new("usdt"));
+split[futGate] = new([gateFuture, akeFutures with { Venue = Venue.Gate }]);
+var signalListings = new Settings
+{
+    Rules = new() { [Venue.KuCoin] = ListingRule.Require, [Venue.Binance] = ListingRule.Exclude },
+    FuturesRules = new() { [Venue.Gate] = ListingRule.Require, [Venue.Binance] = ListingRule.Require }
+};
+Require(ListingFilter.Apply(split, signalListings.Rule).Markets.ToHashSet()
+    .SetEquals([ake, ku, akeFutures, gateFuture, akeFutures with { Venue = Venue.Gate }]),
+    "three signal sources combine spot and futures, with an independent spot exclusion");
+signalListings.FuturesRules[Venue.Binance] = ListingRule.Exclude;
+Require(ListingFilter.Apply(split, signalListings.Rule).Markets.ToHashSet().SetEquals([ku, gateFuture]),
+    "excluding a futures listing removes the asset from both selected markets");
 var kuUsdc = ku with { Symbol = $"{ku.Base}-USDC", Quote = "USDC" };
 split[spotKu] = new([ake, ku, kuUsdc, btc]);
 split[spotBybit] = new([new(Venue.Bybit, "BTCUSDT", "BTC", "USDT")]);

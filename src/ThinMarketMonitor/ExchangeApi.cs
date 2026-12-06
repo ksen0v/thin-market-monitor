@@ -92,10 +92,10 @@ internal sealed partial class ExchangeApi(HttpClient http, TimeProvider? timePro
             _ => throw new ArgumentOutOfRangeException(nameof(venue))
         };
         var catalog = venue == Venue.Binance ? BinanceCatalog(url, ct) : Get(url, ct);
-        var stocks = venue switch
+        var kinds = venue switch
         {
-            Venue.Gate => GateStockAssets(ct),
-            Venue.Bitget => BitgetStockSymbols("SPOT", ct),
+            Venue.Gate => GateAssetKinds(ct),
+            Venue.Bitget => BitgetInstrumentKinds("SPOT", ct),
             _ => null
         };
         var root = await catalog;
@@ -123,11 +123,11 @@ internal sealed partial class ExchangeApi(HttpClient http, TimeProvider? timePro
             _ => root
         };
         var markets = ReadPairs(venue, rows, ct);
-        if (stocks != null)
+        if (kinds != null)
         {
-            var identified = await stocks;
+            var identified = await kinds;
             return Validate(markets.Select(market =>
-                identified.Contains(venue == Venue.Gate ? market.Base : market.Symbol) ? MarkStockFund(market) : market));
+                WithMarketKinds(market, identified.GetValueOrDefault(venue == Venue.Gate ? market.Base : market.Symbol))));
         }
         return Validate(markets);
     }
@@ -138,9 +138,11 @@ internal sealed partial class ExchangeApi(HttpClient http, TimeProvider? timePro
         foreach (var x in rows.EnumerateArray())
         {
             ct.ThrowIfCancellationRequested();
-            Market Make(string symbol, string baseName, string quote) => new(venue,
-                x.Str(symbol), x.Str(baseName).Trim().ToUpperInvariant(), x.Str(quote).Trim().ToUpperInvariant(),
-                Identifiers: SpotKinds(venue, x));
+            Market Make(string symbol, string baseName, string quote)
+            {
+                string asset = Asset(x.Str(baseName));
+                return new(venue, x.Str(symbol), asset, Asset(x.Str(quote)), Identifiers: SpotKinds(venue, x, asset));
+            }
 
             Market? pair = venue switch
             {

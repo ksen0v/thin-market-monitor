@@ -101,7 +101,7 @@ internal sealed class ListingRulesPanel : Border
         }
         panel.Children.Add(logos);
         var legend = new WrapPanel();
-        AddLegend("✓", " Требовать листинг", "Required");
+        AddLegend("✓", " Искать сигналы", "Required");
         AddLegend("×", " Исключать при листинге", "Excluded");
         AddLegend("", "Без отметки · игнорировать", "Muted");
         panel.Children.Add(legend);
@@ -125,8 +125,8 @@ internal sealed class ListingRulesPanel : Border
         var (button, state) = venues[venue];
         var (mark, caption, border, background) = rule(venue) switch
         {
-            ListingRule.Require => ("✓", "требуется листинг", "Required", "RequiredSurface"),
-            ListingRule.Exclude => ("×", "требуется отсутствие листинга", "Excluded", "ExcludedSurface"),
+            ListingRule.Require => ("✓", "искать сигналы", "Required", "RequiredSurface"),
+            ListingRule.Exclude => ("×", "исключать монеты с листингом", "Excluded", "ExcludedSurface"),
             _ => ("", "игнорировать", "Outline", "Plot")
         };
         ToolTipService.SetShowOnDisabled(button, true);

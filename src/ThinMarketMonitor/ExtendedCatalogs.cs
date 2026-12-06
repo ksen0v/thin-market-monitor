@@ -37,11 +37,11 @@ internal sealed partial class ExchangeApi
             var (spot, _) = await CachedTicker("hyperliquid:spot-contexts", token => HyperInfo("spotMetaAndAssetCtxs", token), ct);
             if (source.Segment == Segment.Spot) return Validate(DecodeHyperSpot(spot));
             var perpTask = HyperInfo("allPerpMetas", ct);
-            var stockTask = HyperStockSymbols(ct);
+            var kindsTask = HyperPerpKinds(ct);
             var perps = await perpTask;
-            var stocks = await stockTask;
+            var kinds = await kindsTask;
             return Validate(DecodeHyperPerps(perps, spot[0]).Select(market =>
-                stocks.Contains(market.Symbol) ? MarkStockFund(market) : market));
+                WithMarketKinds(market, kinds.GetValueOrDefault(market.Symbol))));
         }
         if (source.Venue == Venue.Lighter)
         {
@@ -66,9 +66,12 @@ internal sealed partial class ExchangeApi
         {
             case Venue.Htx:
                 foreach (var row in HtxField(root, "data").EnumerateArray())
-                    if (row.Optional("state") == "online")
-                        yield return new(Venue.Htx, row.Str("symbol"), Asset(row.Str("base-currency")), Asset(row.Str("quote-currency")),
-                            Identifiers: SpotKinds(Venue.Htx, row)) { PriceTick = MarketPriceTick.Read(Venue.Htx, true, row) };
+                {
+                    if (row.Optional("state") != "online") continue;
+                    string asset = Asset(row.Str("base-currency"));
+                    yield return new(Venue.Htx, row.Str("symbol"), asset, Asset(row.Str("quote-currency")),
+                        Identifiers: SpotKinds(Venue.Htx, row, asset)) { PriceTick = MarketPriceTick.Read(Venue.Htx, true, row) };
+                }
                 break;
             case Venue.Weex:
                 foreach (var row in root.GetProperty("symbols").EnumerateArray())
@@ -83,8 +86,9 @@ internal sealed partial class ExchangeApi
                         : DenominatedListingAsset(Venue.Weex, asset);
                     // The public trade q and candle volume are already base units, independent of order lot size.
                     yield return new(Venue.Weex, row.Str("symbol"), asset, quote, spot ? null : new("linear", Perpetual: true),
-                        spot ? null : new(ListingAsset: listingAsset, Collateral: row.Optional("marginAsset"),
-                            StockOrFund: ContractIsStockFund(Venue.Weex, row, asset))) { PriceTick = MarketPriceTick.Read(Venue.Weex, spot, row) };
+                        spot ? SpotKinds(Venue.Weex, row, asset) : new(ListingAsset: listingAsset,
+                            Collateral: row.Optional("marginAsset"), Kinds: ContractKinds(Venue.Weex, row, asset)))
+                        { PriceTick = MarketPriceTick.Read(Venue.Weex, spot, row) };
                 }
                 break;
             case Venue.Kraken when spot:
@@ -95,9 +99,12 @@ internal sealed partial class ExchangeApi
                     var parts = row.Optional("wsname").Split('/');
                     if (parts.Length != 2 || parts.Any(string.IsNullOrWhiteSpace)) continue;
                     string asset = KrakenAsset(parts[0]), quote = KrakenAsset(parts[1]);
+                    var kinds = row.Optional("aclass_base") == "tokenized_asset" ? MarketKind.StockOrFund : ListedStablecoin(asset);
+                    if (row.Optional("base") is "ZUSD" or "ZEUR" or "ZGBP" or "ZJPY" or "ZCAD" or "ZAUD" or "ZCHF")
+                        kinds |= MarketKind.Currency;
                     yield return new(Venue.Kraken, entry.Name, asset, quote,
-                        Identifiers: new(Rest: row.Str("altname"), Stream: asset + "/" + quote,
-                            StockOrFund: row.Optional("aclass_base") == "tokenized_asset")) { PriceTick = MarketPriceTick.Read(Venue.Kraken, true, row) };
+                        Identifiers: new(Rest: row.Str("altname"), Stream: asset + "/" + quote, Kinds: kinds))
+                        { PriceTick = MarketPriceTick.Read(Venue.Kraken, true, row) };
                 }
                 break;
             case Venue.Kraken:
@@ -112,11 +119,12 @@ internal sealed partial class ExchangeApi
                     bool inverse = row.Optional("type") == "futures_inverse";
                     double size = inverse ? row.Number("contractSize") : 1;
                     if (!double.IsFinite(size) || size <= 0) continue;
-                    yield return new(Venue.Kraken, symbol, KrakenAsset(row.Str("base")), KrakenAsset(row.Str("quote")),
+                    string asset = KrakenAsset(row.Str("base"));
+                    var kinds = ContractKinds(Venue.Kraken, row, asset);
+                    yield return new(Venue.Kraken, symbol, asset, KrakenAsset(row.Str("quote")),
                         new("derivatives", size, inverse ? QuantityUnit.Quote : QuantityUnit.Base,
                             Perpetual: symbol.StartsWith("PF_") || symbol.StartsWith("PI_")),
-                        ContractIsStockFund(Venue.Kraken, row, row.Str("base")) ? new(StockOrFund: true) : null)
-                        { PriceTick = MarketPriceTick.Read(Venue.Kraken, false, row) };
+                        kinds != MarketKind.None ? new(Kinds: kinds) : null) { PriceTick = MarketPriceTick.Read(Venue.Kraken, false, row) };
                 }
                 break;
         }
@@ -135,7 +143,7 @@ internal sealed partial class ExchangeApi
                 new(product, size, product == "linear" ? QuantityUnit.Base : QuantityUnit.Quote,
                     Perpetual: product == "inverse" || product == "linear" && (row.Optional("contract_type") == "swap" ||
                         row.Optional("contract_type").Length == 0 && symbol.Count(character => character == '-') == 1)),
-                new(Collateral: product == "linear" ? quote : asset, StockOrFund: ContractIsStockFund(Venue.Htx, row, asset)))
+                new(Collateral: product == "linear" ? quote : asset, Kinds: ContractKinds(Venue.Htx, row, asset)))
                 { PriceTick = MarketPriceTick.Read(Venue.Htx, false, row) };
         }
     }
@@ -168,10 +176,10 @@ internal sealed partial class ExchangeApi
             bool unitSize = spot || row.Number("multiplier") == 1;
             string? colibri = !duplicateNames.Contains(nativeName) && (!spot ||
                 nativeName.Equals($"{asset}/{quote}", StringComparison.OrdinalIgnoreCase)) ? nativeName : null;
-            bool stockFund = deployer == "lighter" && (spot ? asset is "RHSPY" or "RHQQQ" : LighterStockFunds.Contains(asset));
+            var kinds = LighterKinds(spot, asset, deployer, row.Optional("base_asset_id"));
             yield return new(Venue.Lighter, id, asset, quote, spot ? null : new("perp", unitSize ? 1 : 0, Perpetual: true),
                 new(ListingAsset: listingAsset, Collateral: spot ? null : tokens.GetValueOrDefault("3"),
-                    Display: spot ? $"{asset}/{quote}" : $"{asset}/USD · {id}", ColibriSymbol: colibri, StockOrFund: stockFund))
+                    Display: spot ? $"{asset}/{quote}" : $"{asset}/USD · {id}", ColibriSymbol: colibri, Kinds: kinds))
                 { PriceTick = MarketPriceTick.Read(Venue.Lighter, spot, row) };
         }
     }
@@ -197,7 +205,8 @@ internal sealed partial class ExchangeApi
             bool trustedQuote = quote == "USDC" ? quoteToken.Optional("index") == "0" :
                 !UsdQuotes.Supported(quote) || IsTrue(quoteToken, "isCanonical");
             yield return new(Venue.Hyperliquid, name, asset, quote, Identifiers: new(ListingAsset: identity,
-                Display: duplicates.Contains(asset) ? $"{asset}/{quote} · {name}" : null, TrustedUsdQuote: trustedQuote));
+                Display: duplicates.Contains(asset) ? $"{asset}/{quote} · {name}" : null, TrustedUsdQuote: trustedQuote,
+                Kinds: HyperSpotKinds(baseToken, asset)));
         }
     }
 
