@@ -337,11 +337,17 @@ internal sealed class PlayerLadderPlot : FrameworkElement
         }
 
         // A price bucket can contain both sides under compression. Give each side a full
-        // display row while keeping the original price buckets for aggregation and hover.
+        // display row. Reserve the same space when they separate so levels below them stay put.
+        int? spread = axis.CanShareBucket && bestAskBucket.HasValue ? bestBidBucket : null;
         int next = 0;
         for (int bucket = 0; bucket < rows.Length; bucket++)
         {
             var row = rows[bucket];
+            if (bucket == spread && !row.BothSides)
+            {
+                if (next < count) displayRows[next] = new(-1, null);
+                next++;
+            }
             firstDisplayRow[bucket] = next;
             if (next < count)
                 displayRows[next] = new(bucket, row.Ask.Levels != 0 ? BookSide.Ask : row.Bid.Levels != 0 ? BookSide.Bid : null);
@@ -386,7 +392,7 @@ internal sealed class PlayerLadderPlot : FrameworkElement
         return Slot((int)bucket, side ?? (price < axis.Reference ? BookSide.Bid : BookSide.Ask));
     }
 
-    private decimal? PriceAt(DisplayRow row) => row.Side switch
+    private decimal? PriceAt(DisplayRow row) => row.Bucket < 0 ? null : row.Side switch
     {
         BookSide.Ask when row.Bucket == bestAskBucket => axis.BestAsk,
         BookSide.Bid when row.Bucket == bestBidBucket => axis.BestBid,

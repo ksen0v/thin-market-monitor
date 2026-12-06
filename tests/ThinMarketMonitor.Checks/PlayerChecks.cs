@@ -986,6 +986,40 @@ internal static class PlayerChecks
                     "KuCoin prices remain exact at 25× while the resting dollar amount is rounded.");
                 CaptureElement(penny, "penny-quote-prices.png");
 
+                var evaaMarket = sources[0] with
+                {
+                    Market = new Market(Venue.Binance, "EVAAUSDT", "EVAA", "USDT", new("usdm")) { PriceTick = .0001m }
+                };
+                var evaaOptions = quoteSettings with { Group = 100, PriceDecimals = 4 };
+                var evaa = new PlayerLadderPlot(evaaMarket, null, evaaOptions);
+                var wideSpread = new PlayerBookView([new(4.4599m, 451), new(4.38m, 93)],
+                    [new(4.4601m, 672), new(4.53m, 800)], null, null);
+                var sharedStep = wideSpread with
+                {
+                    Bids = [new(4.4646m, 451), wideSpread.Bids[1]], Asks = [new(4.4670m, 672), wideSpread.Asks[1]]
+                };
+                traceWindow.Content = evaa;
+                traceWindow.UpdateLayout();
+                evaa.ShowBook(wideSpread, evaaOptions);
+                int upperRow = EvaaRow(4.53m), lowerRow = EvaaRow(4.38m);
+                for (int i = 0; i < 8; i++)
+                {
+                    evaa.ShowBook(sharedStep, evaaOptions);
+                    Check(EvaaRow(4.53m) == upperRow && EvaaRow(4.38m) == lowerRow &&
+                        EvaaRow(4.4646m) == EvaaRow(4.4670m) + 1,
+                        "A Binance EVAA 100× bucket collision must preserve surrounding rows and exact best prices.");
+                    evaa.ShowBook(wideSpread, evaaOptions);
+                    Check(EvaaRow(4.53m) == upperRow && EvaaRow(4.38m) == lowerRow,
+                        "Separating the EVAA quotes again must not shift the ladder.");
+                }
+
+                int EvaaRow(decimal price)
+                {
+                    double firstRow = Math.Floor((evaa.ActualHeight - evaa.VisibleRows * PlayerLadderPlot.RowHeight) / 2);
+                    return Enumerable.Range(0, evaa.VisibleRows).Single(i => evaa.LevelAt(new Point(evaa.ActualWidth - 8,
+                        firstRow + (i + .5) * PlayerLadderPlot.RowHeight))?.Price == price);
+                }
+
                 void AssertDistinctQuotes()
                 {
                     var displayed = Enumerable.Range(0, plot.VisibleRows).Select(i => plot.LevelAt(new Point(plot.ActualWidth - 8,

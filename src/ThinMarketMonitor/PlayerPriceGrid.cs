@@ -12,6 +12,7 @@ internal sealed class PlayerPriceGrid(decimal? recordedTick, decimal? catalogTic
 
     public decimal Step { get; private set; }
     public decimal Tick { get; private set; }
+    public bool CanShareBucket => Percent || Step > Tick;
     public decimal? CatalogTick { get; set; } = catalogTick;
     public decimal? Center => center;
     public decimal? BestBid { get; private set; }
@@ -147,9 +148,9 @@ internal sealed class PlayerPriceGrid(decimal? recordedTick, decimal? catalogTic
     {
         int? ask = BestAsk is { } a ? RowOf(a, rows) : null;
         int? bid = BestBid is { } b ? RowOf(b, rows) : null;
-        // A shared last bucket has room for the ask row only.
+        // A compressed book reserves a row at its spread so the bid needs another slot.
         return (!BestAsk.HasValue || ask.HasValue) && (!BestBid.HasValue || bid.HasValue) &&
-            (ask != rows - 1 || bid != rows - 1);
+            (!CanShareBucket || !ask.HasValue || bid != rows - 1);
     }
 
     private bool WideSpread(int rows) =>
