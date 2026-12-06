@@ -36,15 +36,13 @@ internal sealed class PlayerPriceGrid(decimal? recordedTick, decimal? catalogTic
         if (Percent)
         {
             Step = Tick;
-            if (scaleChanged || !center.HasValue || !manual && options.AutoCenter)
+            percentAsks = percentAsks?.Resize(rows / 2);
+            percentBids = percentBids?.Resize(rows - rows / 2);
+            bool missingSide = BestAsk.HasValue && percentAsks == null || BestBid.HasValue && percentBids == null;
+            if (scaleChanged || !center.HasValue || !manual && options.AutoCenter && (missingSide || !QuotesVisible(rows)))
             {
                 if (!manual) percentOffset = 0;
                 CenterPercent(rows);
-            }
-            else
-            {
-                percentAsks = percentAsks?.Resize(rows / 2);
-                percentBids = percentBids?.Resize(rows - rows / 2);
             }
             return;
         }
@@ -55,8 +53,8 @@ internal sealed class PlayerPriceGrid(decimal? recordedTick, decimal? catalogTic
             center = center is { } old ? Bucket(old) : null;
         }
         decimal target = FollowPrice(rows);
-        decimal deadBand = Step * Math.Max(2, rows / 3);
-        if (!center.HasValue || !manual && options.AutoCenter && Math.Abs(target - center.Value) > deadBand)
+        if (!center.HasValue || !manual && options.AutoCenter &&
+            (WideSpread(rows) ? RowOf(target, rows) == null : !QuotesVisible(rows)))
             center = Bucket(target);
     }
 
@@ -145,12 +143,19 @@ internal sealed class PlayerPriceGrid(decimal? recordedTick, decimal? catalogTic
         return price;
     }
 
-    private decimal FollowPrice(int rows)
+    private bool QuotesVisible(int rows)
     {
-        if (BestBid is { } bid && BestAsk is { } ask && ask - bid > Step * Math.Max(1, rows - 2))
-            return bid;
-        return Reference!.Value;
+        int? ask = BestAsk is { } a ? RowOf(a, rows) : null;
+        int? bid = BestBid is { } b ? RowOf(b, rows) : null;
+        // A shared last bucket has room for the ask row only.
+        return (!BestAsk.HasValue || ask.HasValue) && (!BestBid.HasValue || bid.HasValue) &&
+            (ask != rows - 1 || bid != rows - 1);
     }
+
+    private bool WideSpread(int rows) =>
+        BestBid is { } bid && BestAsk is { } ask && ask - bid > Step * Math.Max(1, rows - 2);
+
+    private decimal FollowPrice(int rows) => WideSpread(rows) ? BestBid!.Value : Reference!.Value;
 
     private void CenterPercent(int rows)
     {

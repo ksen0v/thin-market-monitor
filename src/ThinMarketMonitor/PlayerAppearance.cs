@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Windows;
 using System.Windows.Input;
 using System.Windows.Media;
@@ -73,9 +74,63 @@ internal static class PlayerAppearance
             if (leading > 0)
                 return $"({leading}){full.Substring(2 + leading, Math.Min(Math.Max(1, options.PriceDecimals), full.Length - 2 - leading))}";
         }
-        return PlayerLadder.Number(decimal.Round(price, options.PriceDecimals, MidpointRounding.AwayFromZero));
+        decimal rounded = decimal.Round(price, options.PriceDecimals, MidpointRounding.AwayFromZero);
+        return rounded == 0 && price != 0 ? full : PlayerLadder.Number(rounded);
     }
 
-    public static string Amount(double value) =>
+    public static string LadderPrice(decimal price, int decimals, bool compact)
+    {
+        decimal rounded = decimal.Round(price, decimals, MidpointRounding.AwayFromZero);
+        string label = rounded.ToString($"F{decimals}", CultureInfo.InvariantCulture);
+        if (!compact || rounded <= 0 || rounded >= .1m) return label;
+        int zeros = FractionLeadingZeros(rounded);
+        return $"({zeros}){label[(2 + zeros)..]}";
+    }
+
+    public static int LadderPriceDecimals(decimal tick, decimal? bid, decimal? ask, PlayerLadderSettings options)
+    {
+        decimal lowestQuote = bid ?? ask ?? 0;
+        if (ask is { } sell) lowestQuote = Math.Min(lowestQuote, sell);
+        int limit = options.CompactPrices && lowestQuote is > 0 and < .1m
+            ? Math.Min(28, Math.Max(1, options.PriceDecimals) + FractionLeadingZeros(lowestQuote))
+            : options.PriceDecimals;
+        int tickDecimals = DecimalPlaces(tick);
+        int quoteDecimals = Math.Max(DecimalPlaces(bid ?? 0), DecimalPlaces(ask ?? 0));
+        // A display limit must not erase the exchange tick or turn a positive quote into zero.
+        int precision = Math.Max(tickDecimals, Math.Min(limit, quoteDecimals));
+        if (RoundsToZero(bid, precision) || RoundsToZero(ask, precision)) precision = Math.Max(precision, quoteDecimals);
+        if (bid is { } b && ask is { } a && a != b)
+            while (precision < 28 && decimal.Round(a, precision, MidpointRounding.AwayFromZero) ==
+                decimal.Round(b, precision, MidpointRounding.AwayFromZero))
+                precision++;
+        return precision;
+
+        static bool RoundsToZero(decimal? quote, int decimals) =>
+            quote is > 0 && decimal.Round(quote.Value, decimals, MidpointRounding.AwayFromZero) == 0;
+    }
+
+    private static int DecimalPlaces(decimal value)
+    {
+        Span<int> bits = stackalloc int[4];
+        decimal.GetBits(value, bits);
+        int scale = (bits[3] >> 16) & 0xFF;
+        while (scale > 0 && decimal.Round(value, scale - 1) == value) scale--;
+        return scale;
+    }
+
+    private static int FractionLeadingZeros(decimal value)
+    {
+        int zeros = 0;
+        while (value < .1m)
+        {
+            value *= 10;
+            zeros++;
+        }
+        return zeros;
+    }
+
+    public static string Amount(double value) => PlayerLadder.Compact(value);
+
+    public static string LimitAmount(double value) =>
         PlayerLadder.Compact(Math.Round(value, MidpointRounding.AwayFromZero));
 }

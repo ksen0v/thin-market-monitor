@@ -7,20 +7,34 @@ using System.Windows.Media;
 
 namespace ThinMarketMonitor;
 
+internal enum PlayerOptionsSection { Book, Appearance, Tape, Trading }
+
 internal sealed class PlayerOptionsEditor : StackPanel
 {
+    private static readonly (PlayerAmountUnit Value, string Label)[] Units = [(PlayerAmountUnit.Auto, "По рынку"),
+        (PlayerAmountUnit.Coins, "Монеты"), (PlayerAmountUnit.Dollars, "Доллары")];
     private readonly MarketSource? source;
+    private readonly bool showSectionHeadings;
     private readonly Action<PlayerSetting, PlayerLadderSettings, PlayerSettingScope> changed;
     private PlayerLadderSettings values;
     internal bool CapturingShortcut { get; private set; }
 
     public PlayerOptionsEditor(PlayerLadderSettings settings, MarketSource? source,
-        Action<PlayerSetting, PlayerLadderSettings, PlayerSettingScope> changed)
+        Action<PlayerSetting, PlayerLadderSettings, PlayerSettingScope> changed, PlayerOptionsSection? section = null)
     {
         this.source = source;
         this.changed = changed;
         values = settings;
+        showSectionHeadings = section == null;
 
+        if (section is null or PlayerOptionsSection.Book) Book();
+        if (section is null or PlayerOptionsSection.Appearance) Appearance();
+        if (section is null or PlayerOptionsSection.Tape) Tape();
+        if (section is null or PlayerOptionsSection.Trading) Trading();
+    }
+
+    private void Book()
+    {
         Section("Движение стакана");
         Toggle("Автоцентрирование", PlayerSetting.AutoCenter, values.AutoCenter, (o, v) => o with { AutoCenter = v });
         Integer("Прокрутка, строк за шаг", PlayerSetting.ScrollRows, values.ScrollRows, 1, 1000, (o, v) => o with { ScrollRows = v });
@@ -46,8 +60,11 @@ internal sealed class PlayerOptionsEditor : StackPanel
         Amount("Объём 4 от, $", PlayerSetting.VolumeFour, values.VolumeFour, (o, v) => o with { VolumeFour = v });
         Amount("Показывать объём от, $", PlayerSetting.LevelMinimum, values.LevelMinimum, (o, v) => o with { LevelMinimum = v });
         Amount("Показывать объём от, монеты", PlayerSetting.LevelCoinMinimum, values.LevelCoinMinimum, (o, v) => o with { LevelCoinMinimum = v });
+    }
 
-        Section("Внешний вид стакана");
+    private void Appearance()
+    {
+        if (showSectionHeadings) Section("Внешний вид стакана");
         if (source == null)
         {
             BookFont();
@@ -65,11 +82,12 @@ internal sealed class PlayerOptionsEditor : StackPanel
             picker.ColorCommitted += () => Apply(PlayerSettingScope.Instrument);
             Row(color.Label, picker, Apply);
         }
+    }
 
-        Section("Лента сделок");
-        (PlayerAmountUnit Value, string Label)[] units = [(PlayerAmountUnit.Auto, "По рынку"),
-            (PlayerAmountUnit.Coins, "Монеты"), (PlayerAmountUnit.Dollars, "Доллары")];
-        Choice("Единицы фильтров ленты", PlayerSetting.TapeUnit, values.TapeUnit, units, (o, v) => o with { TapeUnit = v });
+    private void Tape()
+    {
+        if (showSectionHeadings) Section("Лента сделок");
+        Choice("Единицы фильтров ленты", PlayerSetting.TapeUnit, values.TapeUnit, Units, (o, v) => o with { TapeUnit = v });
         Amount("Показывать сделки от", PlayerSetting.TradeMinimum, values.TradeMinimum, (o, v) => o with { TradeMinimum = v },
             hint: "Порог использует выбранные единицы сделок.");
         Amount("Полная заливка принта, $", PlayerSetting.FullPrint, values.FullPrint, (o, v) => o with { FullPrint = v },
@@ -81,16 +99,30 @@ internal sealed class PlayerOptionsEditor : StackPanel
         Toggle("Линия скрытых принтов", PlayerSetting.MarkHiddenTrades, values.MarkHiddenTrades, (o, v) => o with { MarkHiddenTrades = v });
         Amount("Крупный принт от", PlayerSetting.LargeTradeFrom, values.LargeTradeFrom, (o, v) => o with { LargeTradeFrom = v });
         Amount("Крупный принт до", PlayerSetting.LargeTradeTo, values.LargeTradeTo, (o, v) => o with { LargeTradeTo = v });
+    }
 
-        Section("Учебные заявки");
+    private void Trading()
+    {
+        if (showSectionHeadings) Section("Учебные заявки");
         if (source == null) Shortcut();
-        Choice("Единицы заявки", PlayerSetting.OrderUnit, values.OrderUnit, units, (o, v) => o with { OrderUnit = v });
+        Choice("Единицы заявки", PlayerSetting.OrderUnit, values.OrderUnit, Units, (o, v) => o with { OrderUnit = v });
         OrderSize("Рабочий объём, $", PlayerSetting.OrderDollars, values.OrderDollars, o => o.DollarPresets, (o, v) => o with { OrderDollars = v });
         OrderSize("Рабочий объём, монеты", PlayerSetting.OrderCoins, values.OrderCoins, o => o.CoinPresets, (o, v) => o with { OrderCoins = v });
-        Presets("Пресеты заявок, $", PlayerSetting.DollarPresets, values.DollarPresets, value => value > 0,
-            (o, v) => o with { DollarPresets = v });
-        Presets("Пресеты заявок, монеты", PlayerSetting.CoinPresets, values.CoinPresets, value => value > 0,
-            (o, v) => o with { CoinPresets = v });
+        WorkingVolumeSlots(PlayerAmountUnit.Dollars, PlayerSetting.DollarPresets, "$");
+        WorkingVolumeSlots(PlayerAmountUnit.Coins, PlayerSetting.CoinPresets, "монеты");
+    }
+
+    private void WorkingVolumeSlots(PlayerAmountUnit unit, PlayerSetting field, string units)
+    {
+        Section($"Пять кнопок, {units}");
+        if (source != null) Row("Весь набор", null, scope => CommitField(field, values, scope));
+        var amounts = values.WorkingVolumes(unit);
+        for (int i = 0; i < amounts.Length; i++)
+        {
+            int slot = i;
+            Amount($"Кнопка {i + 1}, {units}", field, amounts[i], (o, value) => o.WithWorkingVolume(unit, slot, value),
+                value => value > 0, allowScope: false);
+        }
     }
 
     private void Section(string title)
@@ -105,14 +137,9 @@ internal sealed class PlayerOptionsEditor : StackPanel
         Amount(label, field, initial, (o, v) => update(o, (int)v), value => value >= min && value <= max && decimal.Truncate(value) == value);
 
     private TextBox Amount(string label, PlayerSetting field, decimal initial, Func<PlayerLadderSettings, decimal, PlayerLadderSettings> update,
-        Func<decimal, bool>? valid = null, Brush? brush = null, string? hint = null) =>
+        Func<decimal, bool>? valid = null, Brush? brush = null, string? hint = null, bool allowScope = true) =>
         AddTextField(label, field, PlayerPanel.AmountLabel(initial), (o, text) =>
-            PlayerPanel.TryAmount(text, out decimal amount) && valid?.Invoke(amount) != false ? update(o, amount) : null, hint, brush);
-
-    private void Presets(string label, PlayerSetting field, string initial, Func<decimal, bool> valid,
-        Func<PlayerLadderSettings, string, PlayerLadderSettings> update) =>
-        AddTextField(label, field, initial, (o, text) => PlayerLadderSettings.TryPresets(text, valid, out _) ? update(o, text) : null,
-            "Разделяйте значения пробелами.");
+            PlayerPanel.TryAmount(text, out decimal amount) && valid?.Invoke(amount) != false ? update(o, amount) : null, hint, brush, allowScope);
 
     private void PresetChips(string label, string suffix, PlayerSetting field, string initial, Func<decimal, bool> valid,
         Func<PlayerLadderSettings, string, PlayerLadderSettings> update)
@@ -243,7 +270,7 @@ internal sealed class PlayerOptionsEditor : StackPanel
     }
 
     private TextBox AddTextField(string label, PlayerSetting field, string initial,
-        Func<PlayerLadderSettings, string, PlayerLadderSettings?> update, string? hint, Brush? brush = null)
+        Func<PlayerLadderSettings, string, PlayerLadderSettings?> update, string? hint, Brush? brush = null, bool allowScope = true)
     {
         var input = new TextBox { Text = initial, ToolTip = hint, TextAlignment = TextAlignment.Right };
         bool Commit(PlayerSettingScope scope)
@@ -265,7 +292,7 @@ internal sealed class PlayerOptionsEditor : StackPanel
         }
         input.LostKeyboardFocus += (_, _) => Local();
         input.KeyDown += (_, e) => { if (e.Key == Key.Enter) { Local(); e.Handled = true; } };
-        Row(label, input, scope => { if (Commit(scope)) dirty = false; }, brush);
+        Row(label, input, scope => { if (Commit(scope)) dirty = false; }, brush, allowScope: allowScope);
         return input;
     }
 
@@ -290,10 +317,11 @@ internal sealed class PlayerOptionsEditor : StackPanel
         Row(label, box, Apply);
     }
 
-    private void Row(string label, Control? input, Action<PlayerSettingScope> apply, Brush? brush = null, double width = 108)
+    private void Row(string label, Control? input, Action<PlayerSettingScope> apply, Brush? brush = null, double width = 108,
+        bool allowScope = true)
     {
         var row = new DockPanel { Margin = new(0, 2, 0, 3) };
-        if (source is { } market)
+        if (allowScope && source is { } market)
         {
             var copy = new Button { Content = "⋯", Width = 25, MinHeight = 24, Padding = new(0),
                 Margin = new(0, 0, 6, 0), ToolTip = "Применить это значение к другим стаканам" };

@@ -21,6 +21,7 @@ internal sealed class PlayerLadder : DockPanel
     private readonly TextBlock simulationStatus;
     private readonly TextBlock positionEntry, positionProfit;
     private readonly Button scale, displayUnit;
+    private readonly Button[] workingVolumes = new Button[PlayerLadderSettings.OrderPresetCount];
     private readonly Button? orders;
     private readonly Action<PlayerSetting, PlayerLadderSettings, PlayerSettingScope> save;
     private readonly Action<PlayerSimAction, decimal, decimal> enter;
@@ -29,6 +30,7 @@ internal sealed class PlayerLadder : DockPanel
     private IEnumerable<PlayerTapeRow> tape = [];
     private long position;
     private PlayerLadderSettings options;
+    private PlayerLadderSettings preferences;
     private Point? dragOrigin;
     private Point? panOrigin;
     private int? splitPercent;
@@ -44,7 +46,8 @@ internal sealed class PlayerLadder : DockPanel
         this.enter = enter;
         this.cancelOrder = cancelOrder;
         volume = new(source);
-        options = settings.Normalize();
+        preferences = settings.Normalize();
+        options = OpeningCompression(preferences);
         Background = Terminal.Brush("Plot");
         ClipToBounds = true;
         var layout = new DockPanel { LayoutTransform = bookScale };
@@ -161,6 +164,24 @@ internal sealed class PlayerLadder : DockPanel
         viewport.Children.Add(new Border { Background = Terminal.Brush("Surface"), BorderBrush = Terminal.Brush("Outline"),
             BorderThickness = new(1), CornerRadius = new(5), Margin = new(3), Padding = new(1),
             HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top, Child = toolbar });
+        var sizes = new StackPanel();
+        AutomationProperties.SetName(sizes, "Рабочие объёмы");
+        for (int i = 0; i < workingVolumes.Length; i++)
+        {
+            int slot = i;
+            var button = ToolButton("", $"Рабочий объём {i + 1}", 50);
+            button.Margin = new(0, 0, 0, 1);
+            button.Click += (_, _) => SelectWorkingVolume(slot);
+            var edit = new MenuItem { Header = "Настроить рабочие объёмы" };
+            edit.Click += (_, _) => EditSettings(PlayerOptionsSection.Trading);
+            button.ContextMenu = new ContextMenu();
+            button.ContextMenu.Items.Add(edit);
+            workingVolumes[i] = button;
+            sizes.Children.Add(button);
+        }
+        viewport.Children.Add(new Border { Background = Terminal.Brush("Surface"), BorderBrush = Terminal.Brush("Outline"),
+            BorderThickness = new(1), CornerRadius = new(5), Margin = new(3), Padding = new(1),
+            HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Bottom, Child = sizes });
         plot.SizeChanged += (_, _) => ResizeToolbar();
         body.Children.Add(viewport);
         layout.Children.Add(body);
@@ -262,11 +283,13 @@ internal sealed class PlayerLadder : DockPanel
         };
         UpdateBookScale();
         UpdateScale();
+        UpdateWorkingVolumes();
 
         void ResizeToolbar()
         {
             double width = Math.Clamp(plot.TapeWidth - 10, 14, 32);
             foreach (var button in toolbar.Children.OfType<Button>()) button.Width = width;
+            foreach (var button in workingVolumes) button.Width = Math.Clamp(plot.TapeWidth - 10, 14, 54);
         }
     }
 
@@ -328,7 +351,26 @@ internal sealed class PlayerLadder : DockPanel
         ShowSimulation(mark);
     }
 
-    public void RefreshPreferences(PlayerLadderSettings next)
+    public void RefreshPreferences(PlayerLadderSettings next, PlayerSetting? edited = null)
+    {
+        // A book opens at 1×. Keep its active compression through unrelated preference edits.
+        var previous = preferences;
+        preferences = next;
+        ApplyOptions(next with
+        {
+            Aggregation = edited == PlayerSetting.Aggregation || previous.Aggregation != next.Aggregation
+                ? next.Aggregation : options.Aggregation,
+            Group = edited == PlayerSetting.Group || previous.Group != next.Group ? next.Group : options.Group,
+            Percent = edited == PlayerSetting.Percent || previous.Percent != next.Percent ? next.Percent : options.Percent
+        });
+    }
+
+    public void ResetOpeningCompression() => ApplyOptions(OpeningCompression(options));
+
+    private static PlayerLadderSettings OpeningCompression(PlayerLadderSettings settings) =>
+        settings with { Aggregation = PlayerAggregation.Ticks, Group = 1 };
+
+    private void ApplyOptions(PlayerLadderSettings next)
     {
         if (next == options) return;
         options = next;
@@ -336,11 +378,39 @@ internal sealed class PlayerLadder : DockPanel
         plot.ShowBook(view, options);
         UpdateScaleChoices();
         UpdateScale();
+        UpdateWorkingVolumes();
         UpdateTape();
         ShowSimulation(plot.Mark, refresh: true);
     }
 
     private void UpdateBookScale() => bookScale.ScaleX = bookScale.ScaleY = options.BookScale / 100d;
+
+    private void SelectWorkingVolume(int slot)
+    {
+        PlayerAmountUnit unit = volume.Unit(options.OrderUnit);
+        decimal amount = options.WorkingVolumes(unit)[slot];
+        if (unit == PlayerAmountUnit.Dollars) save(PlayerSetting.OrderDollars, options with { OrderDollars = amount }, PlayerSettingScope.Instrument);
+        else save(PlayerSetting.OrderCoins, options with { OrderCoins = amount }, PlayerSettingScope.Instrument);
+    }
+
+    private void UpdateWorkingVolumes()
+    {
+        PlayerAmountUnit unit = volume.Unit(options.OrderUnit);
+        bool dollars = unit == PlayerAmountUnit.Dollars;
+        var presets = options.WorkingVolumes(unit);
+        decimal active = dollars ? options.OrderDollars : options.OrderCoins;
+        for (int i = 0; i < workingVolumes.Length; i++)
+        {
+            var button = workingVolumes[i];
+            string amount = PlayerAppearance.Amount((double)presets[i]);
+            button.Content = new Viewbox { StretchDirection = StretchDirection.DownOnly, Margin = new(2, 0, 2, 0),
+                Child = new TextBlock { Text = dollars ? "$" + amount : amount } };
+            button.Background = presets[i] == active ? Terminal.Brush("AccentSurface") : Brushes.Transparent;
+            button.IsEnabled = !dollars || volume.CanShowDollars;
+            button.ToolTip = $"{PlayerLadder.Number(presets[i])} {volume.Label(unit)}";
+            AutomationProperties.SetItemStatus(button, presets[i] == active ? "Выбран" : "");
+        }
+    }
 
     private void UpdateScale()
     {
@@ -374,7 +444,7 @@ internal sealed class PlayerLadder : DockPanel
                 var item = new MenuItem { Header = $"{Number(value)}{(asPercent ? "%" : "×")}" };
                 item.Click += (_, _) =>
                 {
-                    if (options.Aggregation != mode)
+                    if (options.Aggregation != mode || preferences.Aggregation != mode)
                         save(PlayerSetting.Aggregation, options with { Aggregation = mode }, PlayerSettingScope.Instrument);
                     if (asPercent) save(PlayerSetting.Percent, options with { Percent = value }, PlayerSettingScope.Instrument);
                     else save(PlayerSetting.Group, options with { Group = (int)value }, PlayerSettingScope.Instrument);
@@ -398,7 +468,7 @@ internal sealed class PlayerLadder : DockPanel
         positionEntry.Visibility = positionProfit.Visibility = mark?.Position == null ? Visibility.Collapsed : Visibility.Visible;
         if (mark?.Position is { } open)
         {
-            string size = options.Dollars && open.Dollars is { } dollars ? $"{WholeDollars(dollars)} $" :
+            string size = options.Dollars && open.Dollars is { } dollars ? $"{PlayerAppearance.Amount(dollars)} $" :
                 $"{PlayerAppearance.Amount(open.Coins)} {volume.CoinUnit}";
             positionEntry.Text = PlayerAppearance.Price(open.Entry, options);
             simulationStatus.Text = size;
@@ -431,18 +501,18 @@ internal sealed class PlayerLadder : DockPanel
     private static string SignedProfit(double value, string unit)
     {
         double amount = Math.Abs(value);
-        string text = unit == "$" ? WholeDollars(amount) : PlayerAppearance.Amount(amount);
+        string text = PlayerAppearance.Amount(amount);
         return $"{(text == "0" ? "" : value > 0 ? "+" : "−")}{text} {unit}";
     }
 
-    private void EditSettings()
+    private void EditSettings(PlayerOptionsSection? section = null)
     {
         var content = new DockPanel { Margin = new(12) };
         var done = new Button { Content = "Готово", HorizontalAlignment = HorizontalAlignment.Right, Margin = new(0, 8, 0, 0),
             Style = Terminal.Style("PrimaryButton"), IsCancel = true };
         SetDock(done, Dock.Bottom);
         content.Children.Add(done);
-        content.Children.Add(new ScrollViewer { Content = new PlayerOptionsEditor(options, market.Market.Source, save),
+        content.Children.Add(new ScrollViewer { Content = new PlayerOptionsEditor(options, market.Market.Source, save, section),
             VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled });
         var window = new Window { Owner = Window.GetWindow(this), WindowStartupLocation = WindowStartupLocation.CenterOwner,
             Width = 480, Height = 605, MinWidth = 350, MinHeight = 300, Title = market.Market.Label, Content = content };
@@ -475,8 +545,6 @@ internal sealed class PlayerLadder : DockPanel
     }
 
     public static string Number(decimal value) => value.ToString("0.############################", CultureInfo.InvariantCulture);
-    internal static double RoundDollars(double value) => Math.Round(value, MidpointRounding.AwayFromZero);
-    internal static string WholeDollars(double value) => RoundDollars(value).ToString("0", CultureInfo.InvariantCulture);
     internal static string Compact(double value) => value switch
     {
         >= 1e9 => (value / 1e9).ToString("0.#B", CultureInfo.InvariantCulture),

@@ -13,8 +13,9 @@ internal sealed partial class SettingsPanel : Border, IDisposable
 {
     private const int FiltersPage = 0, ModulesPage = 1, PricePage = 2, VolumePage = 3, ChartsPage = 4,
         OverviewPage = 5, IntegrationsPage = 6, AboutPage = 7, BlacklistPage = 8, NotificationsPage = 9, InterfacePage = 10,
-        DensityPage = 11, DensityBlacklistPage = 12, DensityCoinsPage = 13, PriceAlertsPage = 14, SoundsPage = 15, PlayerPage = 16;
-    private const int PageCount = 17;
+        DensityPage = 11, DensityBlacklistPage = 12, DensityCoinsPage = 13, PriceAlertsPage = 14, SoundsPage = 15, PlayerPage = 16,
+        PlayerRecordingPage = 17, PlayerAppearancePage = 18, PlayerTapePage = 19, PlayerTradingPage = 20;
+    private const int PageCount = 21;
     private const double StandardHeight = 592;
     private readonly CancellationTokenSource stop = new();
     private readonly Grid layout = new();
@@ -106,8 +107,11 @@ internal sealed partial class SettingsPanel : Border, IDisposable
         AddNavigationGroup(nav, "Обзор", (OverviewPage, "Инструменты", "overview-nav"));
         AddNavigationGroup(nav, "Плотности", (DensityPage, "Сканирование", "listings"),
             (DensityCoinsPage, "Настройки монет", "settings"), (DensityBlacklistPage, "Чёрный список", "ban"));
+        AddNavigationGroup(nav, "Плеер",
+            (PlayerRecordingPage, "Запись", "play"), (PlayerPage, "Стаканы", "listings"),
+            (PlayerAppearancePage, "Внешний вид стаканов", "settings"), (PlayerTapePage, "Лента сделок", "activity"),
+            (PlayerTradingPage, "Учебная торговля", "volume"));
         AddNavigationGroup(nav, "Общие",
-            (PlayerPage, "Плеер", "play"),
             (NotificationsPage, "Уведомления", "bell"), (PriceAlertsPage, "Уровни цены", "bell"),
             (SoundsPage, "Звуки", "volume"),
             (InterfacePage, "Интерфейс", "settings"), (ChartsPage, "Графики", "candles"),
@@ -134,7 +138,12 @@ internal sealed partial class SettingsPanel : Border, IDisposable
         pages[DensityBlacklistPage] = BlacklistOptions(densities: true, saveDensityOptions);
         pages[DensityCoinsPage] = DensityCoinOptions(saveDensityOptions, densityCoin, densityMarkets);
         pages[PriceAlertsPage] = PriceAlertOptions(setPriceAlert, removePriceAlert, openPriceAlert);
-        pages[PlayerPage] = PlayerOptions(savePlayer ?? this.savePreferences);
+        var savePlayerOptions = savePlayer ?? this.savePreferences;
+        pages[PlayerRecordingPage] = PlayerRecordingOptions(savePlayerOptions);
+        pages[PlayerPage] = PlayerOptions("Стаканы", PlayerOptionsSection.Book, savePlayerOptions);
+        pages[PlayerAppearancePage] = PlayerOptions("Внешний вид стаканов", PlayerOptionsSection.Appearance, savePlayerOptions);
+        pages[PlayerTapePage] = PlayerOptions("Лента сделок", PlayerOptionsSection.Tape, savePlayerOptions);
+        pages[PlayerTradingPage] = PlayerOptions("Учебная торговля", PlayerOptionsSection.Trading, savePlayerOptions);
         foreach (var page in pages) pageHost.Children.Add(page);
 
         var footer = Terminal.Rule(new Thickness(0, 1, 0, 0));

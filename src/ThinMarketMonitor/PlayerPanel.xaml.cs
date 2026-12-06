@@ -8,6 +8,7 @@ using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Media;
+using System.Windows.Media.Animation;
 using System.Windows.Threading;
 
 namespace ThinMarketMonitor;
@@ -53,6 +54,7 @@ internal sealed partial class PlayerPanel : UserControl, IDisposable
     private Task? finishing;
     private PlayerReplay? replay;
     private bool disposed, saving, playing, internalPosition, loadingAssets, seeking, opening;
+    private bool changingLibrary;
     private long position, playOrigin, refreshCaptureAfter, libraryGeneration, openGeneration;
     private long? pendingSeek;
     private double rate = 1;
@@ -64,6 +66,7 @@ internal sealed partial class PlayerPanel : UserControl, IDisposable
         this.settings = settings ?? new();
         this.saveSettings = saveSettings;
         InitializeComponent();
+        SizeChanged += (_, e) => Drawer.Width = Math.Min(690, e.NewSize.Width);
         DepthInput.Text = AmountLabel(this.settings.PlayerDepthPercent);
         Speed.ItemsSource = new[] { .25, .5, 1, 2, 4, 8, 16, 32 }.Select(speed => new Rate(speed)).ToArray();
         Speed.SelectedIndex = 2;
@@ -234,17 +237,52 @@ internal sealed partial class PlayerPanel : UserControl, IDisposable
 
     private void ShowRecording(object sender, RoutedEventArgs e) => Show(recorder == null ? SetupPage : CapturePage);
 
+    private async void OpenDrawerClick(object sender, RoutedEventArgs e)
+    {
+        if (LibraryPage.Visibility == Visibility.Visible) await ScanLibrary();
+        else Show(recorder == null ? SetupPage : CapturePage);
+    }
+
+    private void CloseDrawerClick(object sender, RoutedEventArgs e) => CloseDrawer();
+
+    private void DrawerKeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key != Key.Escape || Drawer.Visibility != Visibility.Visible) return;
+        CloseDrawer();
+        e.Handled = true;
+    }
+
+    private void CloseDrawer()
+    {
+        ++openGeneration;
+        ++libraryGeneration;
+        Drawer.Visibility = Visibility.Collapsed;
+        OpenDrawerButton.Visibility = Visibility.Visible;
+        UpdateTimer();
+    }
+
     private void Show(FrameworkElement page)
     {
-        if (page != PlaybackPage) CloseReplay();
+        if (page == PlaybackPage)
+        {
+            PlaybackPage.Visibility = Visibility.Visible;
+            CloseDrawer();
+            return;
+        }
         if (page != LibraryPage) ++openGeneration;
         SetupPage.Visibility = ReferenceEquals(page, SetupPage) ? Visibility.Visible : Visibility.Collapsed;
         CapturePage.Visibility = ReferenceEquals(page, CapturePage) ? Visibility.Visible : Visibility.Collapsed;
         LibraryPage.Visibility = ReferenceEquals(page, LibraryPage) ? Visibility.Visible : Visibility.Collapsed;
-        PlaybackPage.Visibility = ReferenceEquals(page, PlaybackPage) ? Visibility.Visible : Visibility.Collapsed;
-        bool librarySelected = page == LibraryPage || page == PlaybackPage;
+        bool librarySelected = page == LibraryPage;
         NewRecordingTab.Foreground = Terminal.Brush(librarySelected ? "Text" : "Accent");
         LibraryTab.Foreground = Terminal.Brush(librarySelected ? "Accent" : "Text");
+        if (Drawer.Visibility != Visibility.Visible)
+        {
+            Drawer.Visibility = Visibility.Visible;
+            OpenDrawerButton.Visibility = Visibility.Collapsed;
+            DrawerSlide.BeginAnimation(TranslateTransform.XProperty,
+                new DoubleAnimation(Drawer.Width, 0, TimeSpan.FromMilliseconds(150)));
+        }
         UpdateTimer();
     }
 
@@ -290,6 +328,7 @@ internal sealed partial class PlayerPanel : UserControl, IDisposable
         StopRecordingButton.Visibility = Visibility.Visible;
         StopRecordingButton.IsEnabled = true;
         StopRecordingButton.Foreground = Terminal.Brush("Falling");
+        OpenDrawerButton.Content = "● ☰";
         RecordingChanged?.Invoke(true);
         Show(CapturePage);
         RefreshCapture(active);
@@ -320,10 +359,11 @@ internal sealed partial class PlayerPanel : UserControl, IDisposable
         recorder = null;
         saving = false;
         StopRecordingButton.Visibility = Visibility.Collapsed;
+        OpenDrawerButton.Content = "☰";
         RecordingChanged?.Invoke(false);
         UpdateSelection();
         if (entry?.Index.EndReason is { } reason) SetNotice(reason);
-        if (CapturePage.Visibility == Visibility.Visible || LibraryPage.Visibility == Visibility.Visible)
+        if (Drawer.Visibility == Visibility.Visible && (CapturePage.Visibility == Visibility.Visible || LibraryPage.Visibility == Visibility.Visible))
             await ScanLibrary(entry?.Info.Id);
         UpdateTimer();
     }
@@ -357,7 +397,7 @@ internal sealed partial class PlayerPanel : UserControl, IDisposable
             var (entries, unreadable) = await Task.Run(library.List);
             if (disposed || generation != libraryGeneration || LibraryPage.Visibility != Visibility.Visible) return;
             Recordings.ItemsSource = entries.Select(entry => new RecordingRow(entry,
-                $"{entry.Info.Asset}    {entry.Info.Started.ToLocalTime():dd.MM.yyyy HH:mm:ss}",
+                $"{(entry.Details.Pinned ? "◆ " : "")}{entry.Name}    {entry.Info.Started.ToLocalTime():dd.MM.yyyy HH:mm:ss}",
                 $"{ElapsedLabel(entry.Index.Duration)}    {FileSize(entry.Bytes)}{DepthSummary(entry.Info)}",
                 entry.Info.Markets.Select(market => market.Market.Source).Distinct()
                     .Select(source => new RecordingSource(source)).ToArray())).ToArray();
@@ -387,12 +427,94 @@ internal sealed partial class PlayerPanel : UserControl, IDisposable
     private void LibrarySelectionChanged(object sender, SelectionChangedEventArgs e) => UpdateOpenButton();
     private void UpdateOpenButton()
     {
-        if (OpenRecordingButton != null) OpenRecordingButton.IsEnabled = !opening && Recordings.SelectedItem is RecordingRow;
+        bool enabled = !opening && !changingLibrary && Recordings.SelectedItem is RecordingRow;
+        if (OpenRecordingButton != null) OpenRecordingButton.IsEnabled = enabled;
+        if (LibraryActions != null) LibraryActions.IsEnabled = enabled;
+    }
+
+    private void ShowLibraryActions(object sender, RoutedEventArgs e)
+    {
+        if (Recordings.SelectedItem is not RecordingRow item || LibraryActions.ContextMenu is not { } menu) return;
+        PinRecordingItem.Header = item.Entry.Details.Pinned ? "Открепить" : "Закрепить";
+        menu.PlacementTarget = LibraryActions;
+        menu.IsOpen = true;
+    }
+
+    private async void RenameRecording(object sender, RoutedEventArgs e)
+    {
+        if (Recordings.SelectedItem is not RecordingRow item) return;
+        var input = new TextBox { Text = item.Entry.Name, Margin = new(0, 0, 0, 10), MaxLength = 100 };
+        AutomationProperties.SetName(input, "Название записи");
+        var dialog = new Window
+        {
+            Title = "Переименовать запись", Owner = Window.GetWindow(this), Width = 380, SizeToContent = SizeToContent.Height,
+            ResizeMode = ResizeMode.NoResize, WindowStartupLocation = WindowStartupLocation.CenterOwner
+        };
+        var controls = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
+        controls.Children.Add(new Button { Content = "Отмена", IsCancel = true, Margin = new(0, 0, 6, 0) });
+        var save = new Button { Content = "Сохранить", IsDefault = true, Style = Terminal.Style("PrimaryButton") };
+        save.Click += (_, _) => dialog.DialogResult = true;
+        controls.Children.Add(save);
+        dialog.Content = new StackPanel { Margin = new(12), Children = { input, controls } };
+        dialog.Loaded += (_, _) => { input.Focus(); input.SelectAll(); };
+        if (dialog.ShowDialog() == true) await ChangeRecording(item.Entry, item.Entry.Details with { Name = input.Text });
+    }
+
+    private async void TogglePinRecording(object sender, RoutedEventArgs e)
+    {
+        if (Recordings.SelectedItem is RecordingRow item)
+            await ChangeRecording(item.Entry, item.Entry.Details with { Pinned = !item.Entry.Details.Pinned });
+    }
+
+    private async void DeleteRecording(object sender, RoutedEventArgs e)
+    {
+        if (Recordings.SelectedItem is not RecordingRow item) return;
+        string prompt = $"Удалить запись «{item.Entry.Name}»?";
+        var answer = Window.GetWindow(this) is { } owner
+            ? MessageBox.Show(owner, prompt, "Удаление записи", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No)
+            : MessageBox.Show(prompt, "Удаление записи", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No);
+        if (answer == MessageBoxResult.Yes) await ChangeRecording(item.Entry, null);
+    }
+
+    private async Task ChangeRecording(PlayerLibraryEntry entry, PlayerRecordingDetails? details)
+    {
+        if (changingLibrary || opening) return;
+        changingLibrary = true;
+        UpdateOpenButton();
+        try
+        {
+            if (details == null)
+            {
+                if (replay?.Entry.Info.Id == entry.Info.Id)
+                {
+                    PlaybackPage.Visibility = Visibility.Collapsed;
+                    await CloseReplay();
+                }
+                await Task.Run(() => library.Delete(entry));
+            }
+            else
+            {
+                await Task.Run(() => library.SaveDetails(entry, details));
+                if (!disposed && replay?.Entry.Info.Id == entry.Info.Id)
+                    ShowRecordingLabel(entry with { Details = details with { Name = string.IsNullOrWhiteSpace(details.Name) ? null : details.Name.Trim() } });
+            }
+            if (!disposed && Drawer.Visibility == Visibility.Visible && LibraryPage.Visibility == Visibility.Visible)
+                await ScanLibrary(details == null ? null : entry.Info.Id);
+        }
+        catch (Exception ex) when (FileError(ex))
+        {
+            if (!disposed) SetNotice("Не удалось изменить запись. " + ex.Message);
+        }
+        finally
+        {
+            changingLibrary = false;
+            if (!disposed) UpdateOpenButton();
+        }
     }
 
     private async Task OpenSelected()
     {
-        if (opening || Recordings.SelectedItem is not RecordingRow item) return;
+        if (opening || changingLibrary || Recordings.SelectedItem is not RecordingRow item) return;
         long generation = ++openGeneration;
         opening = true;
         UpdateOpenButton();
@@ -415,7 +537,7 @@ internal sealed partial class PlayerPanel : UserControl, IDisposable
     {
         var reader = await Task.Run(() => new PlayerReplay(entry.Path));
         if (disposed || generation.HasValue && generation != openGeneration) { reader.Dispose(); return; }
-        CloseReplay();
+        _ = CloseReplay();
         replay = reader;
         simulation = new(entry.Info.Markets);
         simulationMarks = new PlayerSimMark?[entry.Info.Markets.Length];
@@ -436,8 +558,7 @@ internal sealed partial class PlayerPanel : UserControl, IDisposable
         LadderChoices.ContextMenu = new ContextMenu { ItemsSource = marketItems, Placement = PlacementMode.Bottom,
             PlacementTarget = LadderChoices, MaxHeight = 450 };
         ArrangeLadders();
-        RecordingLabel.Text = $"{entry.Info.Asset}    {entry.Info.Started.ToLocalTime():dd.MM.yyyy HH:mm:ss}    " +
-            $"{entry.Info.Markets.Length} рынков{DepthSummary(entry.Info)}";
+        ShowRecordingLabel(entry);
         internalPosition = true;
         Timeline.Maximum = entry.Index.Duration;
         Timeline.Value = 0;
@@ -455,6 +576,10 @@ internal sealed partial class PlayerPanel : UserControl, IDisposable
         await Seek(0);
     }
 
+    private void ShowRecordingLabel(PlayerLibraryEntry entry) =>
+        RecordingLabel.Text = $"{entry.Name}    {entry.Info.Started.ToLocalTime():dd.MM.yyyy HH:mm:ss}    " +
+            $"{entry.Info.Markets.Length} рынков{DepthSummary(entry.Info)}";
+
     private void TimelineChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
     {
         if (internalPosition || replay == null) return;
@@ -465,18 +590,29 @@ internal sealed partial class PlayerPanel : UserControl, IDisposable
     private decimal? PriceTick(Market market) => market.PriceTick ??
         availableCatalogs.GetValueOrDefault(market.Source)?.Markets.FirstOrDefault(candidate => candidate.Key == market.Key)?.PriceTick;
 
-    public void RefreshPreferences()
+    public void RefreshPreferences() => RefreshPreferences(null);
+
+    private void RefreshPreferences(Func<Market, PlayerSetting?>? edited)
     {
         if (!DepthInput.IsKeyboardFocusWithin) DepthInput.Text = AmountLabel(settings.PlayerDepthPercent);
         if (replay is not { } active) return;
         for (int i = 0; i < ladders.Length; i++)
-            ladders[i].RefreshPreferences(settings.PlayerPreferences.Get(active.Entry.Info.Markets[i].Market));
+        {
+            var market = active.Entry.Info.Markets[i].Market;
+            ladders[i].RefreshPreferences(settings.PlayerPreferences.Get(market), edited?.Invoke(market));
+        }
     }
 
     private void SetLadderPreference(Market market, PlayerSetting field, PlayerLadderSettings next, PlayerSettingScope scope)
     {
         settings.PlayerPreferences.Set(market, field, next, scope);
-        RefreshPreferences();
+        RefreshPreferences(candidate => scope switch
+        {
+            PlayerSettingScope.All => field,
+            PlayerSettingScope.Source when candidate.Source == market.Source => field,
+            PlayerSettingScope.Instrument when candidate.Key == market.Key => field,
+            _ => null
+        });
         saveSettings?.Invoke();
     }
 
@@ -529,11 +665,13 @@ internal sealed partial class PlayerPanel : UserControl, IDisposable
 
     private void SetLadderVisible(int index, bool visible)
     {
-        ladders[index].Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
+        var ladder = ladders[index];
+        if (visible && ladder.Visibility != Visibility.Visible) ladder.ResetOpeningCompression();
+        ladder.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
         marketItems[index].IsChecked = visible;
         ArrangeLadders();
         if (!visible || lastFrame == null) return;
-        ladders[index].Show(lastFrame.Books[index], lastTrades![index], position, simulationMarks[index]);
+        ladder.Show(lastFrame.Books[index], lastTrades![index], position, simulationMarks[index]);
     }
 
     private void Simulate(int index, PlayerSimAction action, decimal price, decimal amount)
@@ -690,7 +828,7 @@ internal sealed partial class PlayerPanel : UserControl, IDisposable
 
     private void Tick(object? sender, EventArgs e)
     {
-        if (recorder is { } active && CapturePage.Visibility == Visibility.Visible && !saving &&
+        if (recorder is { } active && Drawer.Visibility == Visibility.Visible && CapturePage.Visibility == Visibility.Visible && !saving &&
             Environment.TickCount64 >= refreshCaptureAfter)
         {
             refreshCaptureAfter = Environment.TickCount64 + 300;
@@ -713,15 +851,16 @@ internal sealed partial class PlayerPanel : UserControl, IDisposable
 
     private void UpdateTimer()
     {
-        if (!disposed && IsVisible && (playing || recorder != null && CapturePage.Visibility == Visibility.Visible)) timer.Start();
+        if (!disposed && IsVisible && (playing || recorder != null && Drawer.Visibility == Visibility.Visible &&
+            CapturePage.Visibility == Visibility.Visible)) timer.Start();
         else timer.Stop();
     }
 
-    private void CloseReplay()
+    private Task CloseReplay()
     {
         Pause();
         pendingSeek = null;
-        if (replay is not { } old) return;
+        if (replay is not { } old) return Task.CompletedTask;
         replay = null;
         simulation = null;
         queuedSimulation.Clear();
@@ -735,7 +874,7 @@ internal sealed partial class PlayerPanel : UserControl, IDisposable
         Ladders.ColumnDefinitions.Clear();
         ladderOrder.Clear();
         ladders = [];
-        _ = Task.Run(old.Dispose);
+        return Task.Run(old.Dispose);
     }
 
     private void SetNotice(string? text)
@@ -771,6 +910,6 @@ internal sealed partial class PlayerPanel : UserControl, IDisposable
         bitMartRequest?.Cancel();
         timer.Stop();
         recorder?.Stop();
-        CloseReplay();
+        _ = CloseReplay();
     }
 }

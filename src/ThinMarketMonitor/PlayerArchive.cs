@@ -8,7 +8,12 @@ namespace ThinMarketMonitor;
 internal sealed record PlayerChunkIndex(long At, long Offset);
 internal sealed record PlayerIndex(long Duration, long Events, PlayerChunkIndex[] Chunks, PlayerGap[] Gaps, string? EndReason);
 internal sealed record PlayerChunk(PlayerFrame Before, PlayerEvent[] Events);
-internal sealed record PlayerLibraryEntry(string Path, PlayerRecordingInfo Info, PlayerIndex Index, long Bytes);
+internal sealed record PlayerRecordingDetails(string? Name = null, bool Pinned = false);
+internal sealed record PlayerLibraryEntry(string Path, PlayerRecordingInfo Info, PlayerIndex Index, long Bytes)
+{
+    public PlayerRecordingDetails Details { get; init; } = new();
+    public string Name => Details.Name ?? Info.Asset;
+}
 
 internal sealed class PlayerLibrary(string directory)
 {
@@ -28,15 +33,66 @@ internal sealed class PlayerLibrary(string directory)
             try
             {
                 using var archive = new PlayerArchive(file);
-                result.Add(archive.Entry);
+                result.Add(archive.Entry with { Details = ReadDetails(file) });
             }
             catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException or JsonException)
             {
                 unreadable++;
             }
         }
-        return (result.OrderByDescending(entry => entry.Info.Started).ToArray(), unreadable);
+        return (result.OrderByDescending(entry => entry.Details.Pinned).ThenByDescending(entry => entry.Info.Started).ToArray(), unreadable);
     }
+
+    public void SaveDetails(PlayerLibraryEntry entry, PlayerRecordingDetails details)
+    {
+        string path = RecordingPath(entry);
+        if (!File.Exists(path)) throw new FileNotFoundException("Запись больше недоступна.", path);
+        var metadata = DetailsPath(path);
+        string temporary = metadata + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        string? name = string.IsNullOrWhiteSpace(details.Name) ? null : details.Name.Trim();
+        try
+        {
+            File.WriteAllText(temporary, JsonSerializer.Serialize(details with { Name = name }));
+            File.Move(temporary, metadata, overwrite: true);
+        }
+        finally
+        {
+            if (File.Exists(temporary)) File.Delete(temporary);
+        }
+    }
+
+    public void Delete(PlayerLibraryEntry entry)
+    {
+        string path = RecordingPath(entry);
+        File.Delete(path);
+        File.Delete(DetailsPath(path));
+    }
+
+    private string RecordingPath(PlayerLibraryEntry entry)
+    {
+        string path = Path.GetFullPath(entry.Path);
+        string root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(directory));
+        if (!string.Equals(Path.GetDirectoryName(path), root, StringComparison.OrdinalIgnoreCase) ||
+            !string.Equals(Path.GetExtension(path), Extension, StringComparison.OrdinalIgnoreCase))
+            throw new IOException("Файл находится вне библиотеки записей.");
+        return path;
+    }
+
+    private static PlayerRecordingDetails ReadDetails(string file)
+    {
+        string metadata = DetailsPath(file);
+        if (!File.Exists(metadata)) return new();
+        try
+        {
+            return JsonSerializer.Deserialize<PlayerRecordingDetails>(File.ReadAllText(metadata)) ?? new();
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+        {
+            return new();
+        }
+    }
+
+    private static string DetailsPath(string file) => file + ".json";
 
     public string NewPath(Guid id)
     {

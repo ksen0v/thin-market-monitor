@@ -63,6 +63,7 @@ internal static class PlayerChecks
             var entry = await first.Completion.WaitAsync(TimeSpan.FromSeconds(8));
             Check(library.List().Entries.Length == 2 && digest.SequenceEqual(SHA256.HashData(File.ReadAllBytes(other.Path))),
                 "Both recordings must open independently without changing the earlier file.");
+            VerifyRecordingDetails(entry, other);
             var events = ReadEvents(entry);
             Check(entry.Index.Chunks.Length >= 2 && events.Length == entry.Index.Events, "The journal must be partitioned and complete.");
             Check(events.Zip(events.Skip(1)).All(pair => pair.First.At <= pair.Second.At), "The journal must preserve reception order.");
@@ -103,6 +104,32 @@ internal static class PlayerChecks
         }
     }
 
+    private static void VerifyRecordingDetails(PlayerLibraryEntry first, PlayerLibraryEntry second)
+    {
+        using var temp = Directory.CreateTempSubdirectory("tmm-library-details-").AsDisposable();
+        var library = new PlayerLibrary(temp.Path);
+        Copy(first);
+        Copy(second);
+        var initiallySecond = library.List().Entries[1];
+        byte[] before = SHA256.HashData(File.ReadAllBytes(initiallySecond.Path));
+        library.SaveDetails(initiallySecond, new("Избранная запись", Pinned: true));
+        var reopened = new PlayerLibrary(temp.Path).List().Entries;
+        Check(reopened[0].Info.Id == initiallySecond.Info.Id && reopened[0].Name == "Избранная запись" &&
+            reopened[0].Details.Pinned && before.SequenceEqual(SHA256.HashData(File.ReadAllBytes(initiallySecond.Path))),
+            "Pinning and naming a recording must survive refresh without rewriting its archive.");
+        library.SaveDetails(reopened[0], reopened[0].Details with { Pinned = false });
+        Check(library.List().Entries[1].Info.Id == initiallySecond.Info.Id, "Unpinning restores chronological order.");
+        library.Delete(reopened[0]);
+        Check(library.List().Entries.Length == 1 && !File.Exists(initiallySecond.Path + ".json"),
+            "Removing a recording deletes only the selected archive and its metadata.");
+
+        void Copy(PlayerLibraryEntry entry)
+        {
+            string path = library.NewPath(entry.Info.Id);
+            File.Copy(entry.Path, path);
+        }
+    }
+
     private static void VerifyContinuity(PlayerMarket spot)
     {
         bool rejected = false;
@@ -131,9 +158,20 @@ internal static class PlayerChecks
         var options = new PlayerLadderSettings(Group: 25);
         Check(PlayerAppearance.Price(.000378m, options with { CompactPrices = true }) == "(3)378" &&
             PlayerAppearance.Price(2.56130m, options with { PriceDecimals = 3 }) == "2.561" &&
-            PlayerAppearance.Amount(248.12) == "248" && PlayerAppearance.Amount(.12) == "0" &&
-            PlayerAppearance.Amount(456.6) == "457" && PlayerAppearance.Amount(4600) == "4.6K" &&
-            PlayerAppearance.Amount(400_000_000) == "400M", "Prices keep their precision and both volume modes use whole amounts.");
+            PlayerAppearance.LimitAmount(248.12) == "248" && PlayerAppearance.LimitAmount(.12) == "0" &&
+            PlayerAppearance.LimitAmount(456.6) == "457" && PlayerAppearance.LimitAmount(4600) == "4.6K" &&
+            PlayerAppearance.LimitAmount(400_000_000) == "400M" && PlayerAppearance.Amount(.12) == "0.12",
+            "Only resting order amounts use whole amounts. Trade amounts keep their fractional part.");
+        int decimalPlaces = PlayerAppearance.LadderPriceDecimals(.01m, 9.26m, 9.27m, options with { PriceDecimals = 1 });
+        Check(decimalPlaces == 2 && PlayerAppearance.LadderPrice(9.50m, decimalPlaces, compact: false) == "9.50" &&
+            PlayerAppearance.LadderPrice(9m, decimalPlaces, compact: false) == "9.00" &&
+            PlayerAppearance.LadderPrice(.00038m, 6, compact: true) == "(3)380",
+            "The ladder shares one precision for grid prices and distinct quotes, including compact zero notation.");
+        var pennySettings = options with { PriceDecimals = 0 };
+        int pennyPrecision = PlayerAppearance.LadderPriceDecimals(.0000001m, .0005881m, null, pennySettings);
+        Check(pennyPrecision == 7 && PlayerAppearance.LadderPrice(.0005881m, pennyPrecision, compact: false) == "0.0005881" &&
+            PlayerAppearance.Price(.00327m, pennySettings) == "0.00327",
+            "A low-priced market stays nonzero even with one side missing and the display limit set to zero.");
         var grid = new PlayerPriceGrid(.01m);
         grid.Show(book, options, 21);
         Check(grid.Step == .25m && grid.Bucket(9.25m) == 9.25m && grid.Bucket(9.499m) == 9.25m &&
@@ -176,6 +214,24 @@ internal static class PlayerChecks
         wide.Recenter(40);
         Check(wide.RowOf(100m, 40) == 20, "Centering must return to the two best quotes.");
 
+        var tracking = new PlayerPriceGrid(.01m);
+        var ticks = options with { Group = 1 };
+        tracking.Show(Quotes(9.99m, 10.01m), ticks, 21);
+        tracking.Show(Quotes(10.08m, 10.10m), ticks, 21);
+        Check(tracking.Center == 10m, "Autocenter must keep the original tick rows while both quotes are still visible.");
+        tracking.Show(Quotes(10.09m, 10.11m), ticks, 21);
+        Check(tracking.Center == 10.10m, "Autocenter must follow the market after the best ask leaves the tick rows.");
+        var trackingPercent = new PlayerPriceGrid(.01m);
+        trackingPercent.Show(Quotes(100, 101), percent, 40);
+        trackingPercent.Show(Quotes(101.80m, 102), percent, 40);
+        Check(trackingPercent.Center == 100.5m && trackingPercent.RowPrice(19, 40) == 101m,
+            "The percent grid must stay anchored while moving quotes are still inside its visible range.");
+        trackingPercent.Show(Quotes(103, 103.10m), percent, 40);
+        Check(trackingPercent.Center == 103.05m && trackingPercent.RowPrice(19, 40) == 103.10m,
+            "The percent grid must follow when the market leaves its visible range.");
+
+        static PlayerBookView Quotes(decimal bid, decimal ask) => new([new(bid, 1)], [new(ask, 1)], null, null);
+
         var market = new PlayerVolume(spot);
         var tape = new PlayerTapeSeries();
         var first = new PlayerTapeRow(0, 100, new(9.25m, 2, 500, PlayerSide.Buy, "first", BidOrder: "sweep"));
@@ -206,8 +262,8 @@ internal static class PlayerChecks
         var sameTime = new PlayerTapeRow(0, 120, new(.000588m, 50, 500, PlayerSide.Buy, "independent"));
         tape.Read([sameTime, small], 120, price => price, options, rekt);
         Check(tape.Ticks.Count == 2 && Math.Abs(tape.Ticks[1].Dollars - 1.176) < .000001 &&
-            PlayerLadder.WholeDollars(tape.Ticks[1].Amount) == "1" && PlayerLadder.WholeDollars(.49) == "0" &&
-            PlayerLadder.WholeDollars(1234.99) == "1235",
+            PlayerAppearance.Amount(tape.Ticks[1].Amount) == "1.18" && PlayerAppearance.LimitAmount(tape.Ticks[1].Amount) == "1" &&
+            PlayerAppearance.LimitAmount(.49) == "0",
             "KuCoin contract counts convert to actual USDT, with no merging of unrelated prints at the same timestamp.");
         tape.Read([small], 120, price => price, options with { TradeMinimum = 1.18m }, rekt);
         Check(tape.Ticks.Single().Hidden, "Rounding display values must leave the trade threshold exact.");
@@ -238,6 +294,12 @@ internal static class PlayerChecks
             PlayerSettingScope.All);
         preferences.Set(btc, PlayerSetting.BookFontFamily, new() { BookFontFamily = "Segoe UI" }, PlayerSettingScope.All);
         preferences.Set(btc, PlayerSetting.BookScale, new() { BookScale = 75 }, PlayerSettingScope.All);
+        var customizedSizes = preferences.Get(btc).WithWorkingVolume(PlayerAmountUnit.Dollars, 0, 7.5m);
+        preferences.Set(btc, PlayerSetting.DollarPresets, customizedSizes, PlayerSettingScope.Instrument);
+        Check(preferences.Get(btc).WorkingVolumes(PlayerAmountUnit.Dollars)[0] == 7.5m &&
+            preferences.Get(eth).WorkingVolumes(PlayerAmountUnit.Dollars)[0] == 5,
+            "A local slot edit applies only to the selected ladder.");
+        preferences.SetForAll(PlayerSetting.DollarPresets, new() { DollarPresets = "1 5 5 25 100 200" });
         var restored = Settings.Deserialize(JsonSerializer.Serialize(settings)).PlayerPreferences;
         Check(new[] { btc, eth, spot, other }.All(market => restored.Get(market).FullCell == 25_000) &&
             restored.Get(btc).Group == 25 && restored.Get(btc).TradeMinimum == 50,
@@ -248,6 +310,9 @@ internal static class PlayerChecks
             restored.Get(spot).ClosePositionShortcut == new PlayerShortcut(Key.F8, ModifierKeys.Control) &&
             restored.Get(spot) is { BookScale: 75, BookFontFamily: "Segoe UI" },
             "Palette scope, split, global display options and shortcut must survive settings reload.");
+        Check(new[] { btc, eth, spot }.All(market => restored.Get(market).WorkingVolumes(PlayerAmountUnit.Dollars)
+            .SequenceEqual(new[] { 1m, 5m, 5m, 25m, 100m })),
+            "Common working volumes update all five slots, including markets with older overrides.");
         Check(PlayerAppearance.Ticker(btc) == "BTCUSDT" && PlayerAppearance.Ticker(spot) == "BTC/USDT" &&
             PlayerAppearance.Ticker(new(Venue.KuCoin, "XBTUSDTM", "BTC", "USDT", new("contract", NativeBase: "XBT"))) == "BTCUSDT" &&
             PlayerAppearance.Ticker(new(Venue.KuCoin, "10000REKTUSDTM", "REKT", "USDT",
@@ -573,6 +638,10 @@ internal static class PlayerChecks
         var settings = new Settings();
         settings.PlayerPreferences.Set(markets[0], PlayerSetting.Dollars, new(Dollars: true), PlayerSettingScope.Instrument);
         settings.PlayerPreferences.Set(markets[0], PlayerSetting.TradeMinimum, new(TradeMinimum: 500), PlayerSettingScope.Instrument);
+        settings.PlayerPreferences.Set(markets[0], PlayerSetting.Group, new(Group: 25), PlayerSettingScope.Instrument);
+        settings.PlayerPreferences.Set(markets[0], PlayerSetting.Aggregation,
+            new() { Aggregation = PlayerAggregation.Percent }, PlayerSettingScope.Instrument);
+        settings.PlayerPreferences.Set(markets[1], PlayerSetting.Group, new(Group: 10), PlayerSettingScope.Source);
         using var panel = new PlayerPanel(library, async (market, emit, ct) =>
         {
             decimal anchor = market.Market.Venue == Venue.Binance ? 2.854m : market.Market.Venue == Venue.Gate ? 2.877m : 2.861m;
@@ -636,15 +705,37 @@ internal static class PlayerChecks
             slider.Value = slider.Maximum;
             await WaitFor(() => ladders.All(ladder => ladder.VisiblePrintCount > 0));
             window.UpdateLayout();
+            var drawer = Find<Border>("Drawer");
+            Check(drawer.Visibility == Visibility.Collapsed, "Opening a recording must collapse the right drawer.");
+            Click("OpenDrawerButton");
+            await WaitFor(() => drawer.Visibility == Visibility.Visible);
+            Check(board.Children.OfType<PlayerLadder>().SequenceEqual(ladders),
+                "The library drawer must open without replacing the active recording.");
+            Children<Button>(drawer).Single(button => AutomationProperties.GetName(button) == "Свернуть меню плеера")
+                .RaiseEvent(new(ButtonBase.ClickEvent));
             Check(ladders.All(book => book.ActualWidth >= 200 && book.ActualHeight > 100) &&
                 ladders[0].VisiblePrintCount < ladders[1].VisiblePrintCount, "Each ladder must have its own trade display filter.");
             var plot = Children<PlayerLadderPlot>(ladders[0]).Single();
+            var amounts = Children<Button>(ladders[0])
+                .Where(button => AutomationProperties.GetName(button).StartsWith("Рабочий объём ", StringComparison.Ordinal)).ToArray();
+            Check(amounts.Length == 5, "There must be five working amount buttons in the ladder.");
+            amounts[2].RaiseEvent(new(ButtonBase.ClickEvent));
+            Check(plot.Options.OrderDollars == 25 && AutomationProperties.GetItemStatus(amounts[2]) == "Выбран",
+                "An amount button sets the amount for the ladder's next simulated entry.");
             var groups = Children<Button>(ladders[0]).Single(button => AutomationProperties.GetName(button) == "Сжатие стакана").ContextMenu;
             Check(plot.Options.Dollars, "The saved dollar display applies to its market.");
+            panel.RefreshPreferences();
+            Check(ladders.All(ladder => Children<PlayerLadderPlot>(ladder).Single().Options is
+                { Aggregation: PlayerAggregation.Ticks, Group: 1 }), "Old market and exchange preferences must not override opening at 1×.");
             ((MenuItem)groups.Items[4]).RaiseEvent(new(MenuItem.ClickEvent));
             Check(plot.Step == .0025m && settings.PlayerPreferences.Get(markets[0]).Group == 25,
                 "The chosen factor must multiply the archived exchange tick.");
-            ((MenuItem)groups.Items[0]).RaiseEvent(new(MenuItem.ClickEvent));
+            panel.RefreshPreferences();
+            Check(plot.Options.Group == 25 && Children<PlayerLadderPlot>(ladders[1]).Single().Options.Group == 1,
+                "Refreshing other settings must preserve active compression in each ladder.");
+            var percentMenu = groups.Items.OfType<MenuItem>().Last();
+            percentMenu.Items.OfType<MenuItem>().First().RaiseEvent(new(MenuItem.ClickEvent));
+            Check(plot.Options.Aggregation == PlayerAggregation.Percent, "The open ladder can switch to percent compression.");
             Check(!Children<ScrollBar>(board).Any() && !Children<CheckBox>(ladders[0]).Any() &&
                 !Children<TextBlock>(ladders[0]).Any(block => block.Text.StartsWith("L2") || block.Text is "Спред" or "Сделки"),
                 "The board must have no scroll controls or permanent book labels.");
@@ -656,8 +747,9 @@ internal static class PlayerChecks
             var item = (MenuItem)Find<Button>("LadderChoices").ContextMenu.Items[0];
             item.IsChecked = true;
             item.RaiseEvent(new(MenuItem.ClickEvent));
-            Check(ladders[0].Visibility == Visibility.Visible && ladders[0].VisiblePrintCount > 0,
-                "Reopening a ladder must restore its current book and own prints.");
+            Check(ladders[0].Visibility == Visibility.Visible && ladders[0].VisiblePrintCount > 0 &&
+                plot.Options is { Aggregation: PlayerAggregation.Ticks, Group: 1 } && plot.Step == .0001m,
+                "Reopening a ladder must restore its current book and own prints at 1×.");
             panel.MoveLadder(ladders[0], ladders[2], after: true);
             window.UpdateLayout();
             Check(board.Children.OfType<PlayerLadder>().Last() == ladders[0] &&
@@ -739,13 +831,15 @@ internal static class PlayerChecks
                 dialog.UpdateLayout();
                 var price = Children<TextBox>(settingsPanel).Single(input =>
                     AutomationProperties.GetName(input) == "Шаг цены для старых записей");
-                Check(price.IsVisible && Children<Button>(settingsPanel).Any(button => AutomationProperties.GetName(button) == "Плеер"),
+                Check(price.IsVisible && Children<StackPanel>(settingsPanel).Any(group => AutomationProperties.GetName(group) == "Плеер"),
                     "The app's Player settings page must contain the common defaults.");
                 price.Text = "0,01";
                 price.RaiseEvent(new KeyboardFocusChangedEventArgs(Keyboard.PrimaryDevice, 0, price, settingsPanel)
                     { RoutedEvent = Keyboard.LostKeyboardFocusEvent });
                 Check(settings.PlayerPreferences.Defaults.PriceTick == .01m && saves == 1, "The common settings must save on commit.");
                 settings.PlayerPreferences.Defaults = settings.PlayerPreferences.Defaults with { PriceTick = 0 };
+                Children<Button>(settingsPanel).Single(button => AutomationProperties.GetName(button) == "Внешний вид стаканов")
+                    .RaiseEvent(new(ButtonBase.ClickEvent));
                 var font = Children<ComboBox>(settingsPanel).Single(input => AutomationProperties.GetName(input) == "Шрифт стакана");
                 font.SelectedIndex = 1;
                 var zoom = Children<TextBox>(settingsPanel).Single(input => AutomationProperties.GetName(input) == "Масштаб стаканов, %");
@@ -764,6 +858,15 @@ internal static class PlayerChecks
                 zoom.RaiseEvent(new KeyboardFocusChangedEventArgs(Keyboard.PrimaryDevice, 0, zoom, settingsPanel)
                     { RoutedEvent = Keyboard.LostKeyboardFocusEvent });
                 CaptureElement(settingsPanel, "player-settings.png");
+                Children<Button>(settingsPanel).Single(button => AutomationProperties.GetName(button) == "Учебная торговля")
+                    .RaiseEvent(new(ButtonBase.ClickEvent));
+                var preset = Children<TextBox>(settingsPanel).Single(input => AutomationProperties.GetName(input) == "Кнопка 1, $");
+                Check(preset.IsVisible, "The working amounts must have their own settings page.");
+                preset.Text = "12,50";
+                preset.RaiseEvent(new KeyboardFocusChangedEventArgs(Keyboard.PrimaryDevice, 0, preset, settingsPanel)
+                    { RoutedEvent = Keyboard.LostKeyboardFocusEvent });
+                Check(liveBooks.All(ladder => Children<PlayerLadderPlot>(ladder).Single().Options.WorkingVolumes(PlayerAmountUnit.Dollars)[0] == 12.5m),
+                    "Editing a common button value must update all open ladders.");
             }
             finally { dialog.Close(); }
         }
@@ -808,9 +911,9 @@ internal static class PlayerChecks
                 double top = Math.Floor((plot.ActualHeight - plot.VisibleRows * PlayerLadderPlot.RowHeight) / 2);
                 var hits = Enumerable.Range(0, plot.VisibleRows).Select(i => plot.LevelAt(new Point(plot.ActualWidth - 8,
                     top + (i + .5) * PlayerLadderPlot.RowHeight))).OfType<PlayerLadderPlot.PriceHit>().ToArray();
-                Check(hits.Single(hit => hit.Lower == 9.25m).Volume is { Levels: 2, Coins: 5 } &&
-                    hits.Single(hit => hit.Lower == 8.50m).Volume.Levels == 0 &&
-                    hits.Single(hit => hit.Lower == 7.00m).Volume.Levels == 1,
+                Check(hits.Single(hit => hit.Price == 9.25m).Volume is { Levels: 2, Coins: 5 } &&
+                    hits.Single(hit => hit.Price == 8.50m).Volume.Levels == 0 &&
+                    hits.Single(hit => hit.Price == 7.00m).Volume.Levels == 1,
                     "The visible ribbon must keep blank prices and add the real sizes in each bucket.");
                 var mixedTrades = Enumerable.Range(1, 10).Reverse().Select(i => new PlayerTapeRow(0, i * 500_000L,
                     new(8.75m + (i % 5) * .25m, i is 2 or 9 ? 500 : 5, i,
@@ -823,15 +926,105 @@ internal static class PlayerChecks
                 var pixels = new byte[bitmap.PixelHeight * stride];
                 bitmap.CopyPixels(pixels, stride, 0);
                 int volumeRow = Enumerable.Range(0, plot.VisibleRows).Single(i =>
-                    plot.LevelAt(new Point(plot.ActualWidth - 8, top + (i + .5) * PlayerLadderPlot.RowHeight))?.Lower == 9.50m);
+                    plot.LevelAt(new Point(plot.ActualWidth - 8, top + (i + .5) * PlayerLadderPlot.RowHeight))?.Price == 9.50m);
                 int midY = (int)(top + (volumeRow + .5) * PlayerLadderPlot.RowHeight);
                 int edge = (int)plot.TapeWidth;
                 Check(pixels[midY * stride + (edge + 24) * 4 + 2] == 145 &&
                     pixels[midY * stride + (edge + 65) * 4 + 2] == 57,
                     "The partial volume bar must start at the left of the cell and fill to the right.");
+                int volumeBottom = (int)(top + (volumeRow + 1) * PlayerLadderPlot.RowHeight - 1);
+                Check(pixels[volumeBottom * stride + (edge + 24) * 4 + 2] == 145,
+                    "The volume fill must extend to the bottom of the row without a separator gap.");
+                int emptyRow = Enumerable.Range(0, plot.VisibleRows).Single(i =>
+                    plot.LevelAt(new Point(plot.ActualWidth - 8, top + (i + .5) * PlayerLadderPlot.RowHeight))?.Price == 8.50m);
+                int lastY = (int)(top + (emptyRow + 1) * PlayerLadderPlot.RowHeight - 1);
+                Check(pixels[lastY * stride + (edge + 24) * 4 + 2] == 57,
+                    "There is no separator drawn along the bottom of a plain price row.");
                 bool[] trace = Enumerable.Range(0, (int)plot.ActualWidth / 3).Select(x => Enumerable.Range(0, bitmap.PixelHeight)
                     .Any(y => pixels[y * stride + x * 4 + 2] > 45)).ToArray();
                 Check(trace.Skip(45).Take(45).All(value => value), "Filtered trades must paint a connected trace across the tape.");
+
+                plot.ShowTrades([], 0);
+                var quoteSettings = settingsForGrid with { PriceDecimals = 1, FullCell = 90_000, VolumeOne = 0, VolumeTwo = 0 };
+                var separated = new PlayerBookView([new(9.24m, 4), new(7, 5)],
+                    [new(9.25m, 3), new(9.50m, 1234)], null, null);
+                var merged = separated with { Bids = [new(9.26m, 4), new(7, 5)], Asks = [new(9.27m, 3), new(9.50m, 1234)] };
+                plot.ShowBook(separated, quoteSettings);
+                await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+                AssertGlyphs();
+                plot.ShowBook(merged, quoteSettings);
+                await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+                AssertDistinctQuotes();
+                AssertGlyphs();
+                CaptureElement(plot, "spread-full-rows.png");
+
+                var percentSettings = quoteSettings with { Aggregation = PlayerAggregation.Percent, Percent = 10m };
+                plot.ShowBook(separated, percentSettings);
+                plot.Pan(1);
+                plot.ShowBook(merged, percentSettings);
+                await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+                AssertDistinctQuotes();
+
+                var pennyMarket = sources[0] with
+                {
+                    Market = new Market(Venue.KuCoin, "10000REKTUSDTM", "10000REKT", "USDT", new("contract", 1000))
+                        { PriceTick = .0000001m }
+                };
+                var pennyOptions = settingsForGrid with { PriceDecimals = 0, Dollars = true };
+                var penny = new PlayerLadderPlot(pennyMarket, null, pennyOptions);
+                var pennyBook = new PlayerBookView([new(.0005881m, 25)], [new(.0005900m, 50)], null, null);
+                traceWindow.Content = penny;
+                penny.ShowBook(pennyBook with { Asks = [] }, pennyOptions);
+                await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+                Check(Glyphs(VisualTreeHelper.GetDrawing(penny)).Any(glyph => HasText(glyph, "0.0005881")),
+                    "A one-sided KuCoin snapshot must retain its visible fractional price.");
+                penny.ShowBook(pennyBook, pennyOptions);
+                await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+                var pennyGlyphs = Glyphs(VisualTreeHelper.GetDrawing(penny)).ToArray();
+                Check(pennyGlyphs.Any(glyph => HasText(glyph, "0.0005881")) && pennyGlyphs.Any(glyph => HasText(glyph, "0.0005900")) &&
+                    pennyGlyphs.Any(glyph => HasText(glyph, "15")),
+                    "KuCoin prices remain exact at 25× while the resting dollar amount is rounded.");
+                CaptureElement(penny, "penny-quote-prices.png");
+
+                void AssertDistinctQuotes()
+                {
+                    var displayed = Enumerable.Range(0, plot.VisibleRows).Select(i => plot.LevelAt(new Point(plot.ActualWidth - 8,
+                        top + (i + .5) * PlayerLadderPlot.RowHeight))).ToArray();
+                    int sellQuote = Array.FindIndex(displayed, hit => hit is { Price: 9.27m, Side: BookSide.Ask, Volume.Coins: 3 });
+                    int buyQuote = Array.FindIndex(displayed, hit => hit is { Price: 9.26m, Side: BookSide.Bid, Volume.Coins: 4 });
+                    Check(sellQuote >= 0 && buyQuote == sellQuote + 1,
+                        "A shared bucket must show the exact best ask and bid on separate full rows.");
+                    var glyphs = Glyphs(VisualTreeHelper.GetDrawing(plot)).ToArray();
+                    Check(glyphs.Any(glyph => HasText(glyph, "9.27")) && glyphs.Any(glyph => HasText(glyph, "9.26")),
+                        "The spread quotes must keep enough precision to be distinct even with rounded grid labels.");
+                    var prices = glyphs.Select(glyph => new string(glyph.GlyphRun.Characters?.ToArray() ?? []))
+                        .Where(text => text.Contains('.') && text.All(character => char.IsAsciiDigit(character) || character == '.'));
+                    Check(prices.All(text => text.Length - text.IndexOf('.') - 1 == 2),
+                        "Grid and spread prices must all have the same two visible decimal places.");
+                }
+
+                void AssertGlyphs()
+                {
+                    var glyphs = Glyphs(VisualTreeHelper.GetDrawing(plot)).ToArray();
+                    Check(glyphs.Length > 0 && glyphs.All(glyph => glyph.GlyphRun.FontRenderingEmSize == 11),
+                        "Every book price and volume uses the same font size as quotes move across buckets.");
+                    Check(glyphs.All(glyph => glyph.ForegroundBrush is SolidColorBrush brush && brush.Color == Colors.White),
+                        "Price and volume labels use one color even in filled cells and across the spread.");
+                    var volumeLabels = glyphs.Where(glyph => HasText(glyph, "1.2K")).ToArray();
+                    Check(volumeLabels is [{ ForegroundBrush: SolidColorBrush brush }] && brush.Color == Colors.White,
+                        "A partially filled bar must draw its volume label once in a single color.");
+                }
+
+                static bool HasText(GlyphRunDrawing glyph, string expected) =>
+                    glyph.GlyphRun.Characters?.SequenceEqual(expected) == true;
+
+                static IEnumerable<GlyphRunDrawing> Glyphs(Drawing? drawing)
+                {
+                    if (drawing is GlyphRunDrawing glyph) yield return glyph;
+                    if (drawing is DrawingGroup group)
+                        foreach (var child in group.Children)
+                            foreach (var result in Glyphs(child)) yield return result;
+                }
             }
             finally { traceWindow.Close(); }
         }

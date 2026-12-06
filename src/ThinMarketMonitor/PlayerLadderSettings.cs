@@ -21,7 +21,8 @@ internal sealed record PlayerLadderSettings(int Group = 1, bool Dollars = false,
 {
     internal const string DefaultTickPresets = "1 2 5 10 25 50 100";
     internal const string DefaultPercentPresets = "0.05 0.1 0.25 0.5 1 2";
-    internal const string DefaultDollarPresets = "5 10 25 50 100 250";
+    internal const int OrderPresetCount = 5;
+    internal const string DefaultDollarPresets = "5 10 25 50 100";
     internal const string DefaultCoinPresets = "0.001 0.01 0.1 1 10";
     public bool AutoCenter { get; init; } = true;
     public int ScrollRows { get; init; } = 4;
@@ -88,8 +89,8 @@ internal sealed record PlayerLadderSettings(int Group = 1, bool Dollars = false,
         LargeTradeTo = Math.Max(0, LargeTradeTo),
         OrderDollars = OrderDollars > 0 ? OrderDollars : 100,
         OrderCoins = OrderCoins > 0 ? OrderCoins : 1,
-        DollarPresets = NormalizePresets(DollarPresets, DefaultDollarPresets, value => value > 0),
-        CoinPresets = NormalizePresets(CoinPresets, DefaultCoinPresets, value => value > 0)
+        DollarPresets = FormatOrderPresets(WorkingVolumes(PlayerAmountUnit.Dollars)),
+        CoinPresets = FormatOrderPresets(WorkingVolumes(PlayerAmountUnit.Coins))
     };
 
     public PlayerLadderSettings Take(PlayerSetting field, PlayerLadderSettings from) => field switch
@@ -138,6 +139,28 @@ internal sealed record PlayerLadderSettings(int Group = 1, bool Dollars = false,
     public static bool IsTickPreset(decimal value) => value is >= 1 and <= 100_000 && decimal.Truncate(value) == value;
     public static bool IsPercentPreset(decimal value) => value is > 0 and <= 100;
 
+    public decimal[] WorkingVolumes(PlayerAmountUnit unit)
+    {
+        bool dollars = unit == PlayerAmountUnit.Dollars;
+        var defaults = (dollars ? DefaultDollarPresets : DefaultCoinPresets).Split(' ');
+        var saved = ((dollars ? DollarPresets : CoinPresets) ?? "").Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+        var result = new decimal[OrderPresetCount];
+        for (int i = 0; i < result.Length; i++)
+            result[i] = i < saved.Length && PlayerPanel.TryAmount(saved[i], out decimal value) && value > 0
+                ? value : decimal.Parse(defaults[i], System.Globalization.CultureInfo.InvariantCulture);
+        return result;
+    }
+
+    public PlayerLadderSettings WithWorkingVolume(PlayerAmountUnit unit, int index, decimal amount)
+    {
+        var values = WorkingVolumes(unit);
+        values[index] = amount;
+        string presets = FormatOrderPresets(values);
+        return unit == PlayerAmountUnit.Dollars ? this with { DollarPresets = presets } : this with { CoinPresets = presets };
+    }
+
+    private static string FormatOrderPresets(decimal[] values) => string.Join(" ", values.Select(PlayerLadder.Number));
+
     public static bool TryPresets(string? text, Func<decimal, bool> valid, out decimal[] values)
     {
         var parsed = new List<decimal>();
@@ -170,17 +193,22 @@ internal sealed class PlayerLadderPreferences
 
     public void Set(Market market, PlayerSetting field, PlayerLadderSettings value, PlayerSettingScope scope)
     {
-        if (scope != PlayerSettingScope.All)
-            SetField(scope == PlayerSettingScope.Instrument ? Instruments : Sources,
-                scope == PlayerSettingScope.Instrument ? market.Key : SourceKey(market.Source), field, value);
-        if (scope == PlayerSettingScope.Instrument) return;
         if (scope == PlayerSettingScope.All)
         {
-            Defaults = Defaults.Take(field, value);
-            RemoveField(Sources, Sources.Keys.ToArray(), field);
+            SetForAll(field, value);
+            return;
         }
-        RemoveField(Instruments, Instruments.Keys.Where(key => scope == PlayerSettingScope.All ||
-            SourceKey(key) == SourceKey(market.Source)).ToArray(), field);
+        SetField(scope == PlayerSettingScope.Instrument ? Instruments : Sources,
+            scope == PlayerSettingScope.Instrument ? market.Key : SourceKey(market.Source), field, value);
+        if (scope == PlayerSettingScope.Source)
+            RemoveField(Instruments, Instruments.Keys.Where(key => SourceKey(key) == SourceKey(market.Source)).ToArray(), field);
+    }
+
+    public void SetForAll(PlayerSetting field, PlayerLadderSettings value)
+    {
+        Defaults = Defaults.Take(field, value);
+        RemoveField(Sources, Sources.Keys.ToArray(), field);
+        RemoveField(Instruments, Instruments.Keys.ToArray(), field);
     }
 
     public void Normalize(Dictionary<string, PlayerLadderSettings>? old)
