@@ -62,7 +62,7 @@ internal sealed partial class CandlePlot
     private ChartDrawing[] drawings = [];
     private DrawingKind? drawingTool;
     private Guid? selectedDrawing;
-    private ChartPoint? drawingStart, drawingPreview;
+    private ChartPoint? drawingStart;
     private AnchorMove? movingAnchor;
     private sealed record AnchorMove(ChartDrawing Original, bool IsStart, View View, ChartDrawing Preview, double? GrabY = null);
     private readonly Pen drawingLine = new(Terminal.Brush("Accent"), 1.4);
@@ -90,6 +90,7 @@ internal sealed partial class CandlePlot
         drawingTool = kind;
         Cursor = Cursors.Cross;
         DrawingToolChanged?.Invoke();
+        if (IsMouseOver) SetCrosshairPosition(Mouse.GetPosition(this));
         InvalidateVisual();
     }
 
@@ -97,10 +98,11 @@ internal sealed partial class CandlePlot
     {
         if (!IsDrawing) return false;
         drawingTool = null;
-        drawingStart = drawingPreview = null;
+        drawingStart = null;
         if (movingAnchor != null) CancelGesture();
         ClearValue(CursorProperty);
         DrawingToolChanged?.Invoke();
+        DrawCrosshair();
         InvalidateVisual();
         return true;
     }
@@ -126,8 +128,11 @@ internal sealed partial class CandlePlot
                 selectedDrawing = drawing.Id;
                 CommitDrawings([.. drawings, drawing]);
             }
-            else drawingStart = drawingPreview = point;
-            InvalidateVisual();
+            else
+            {
+                drawingStart = point;
+                DrawCrosshair();
+            }
             return true;
         }
         var selected = drawings.FirstOrDefault(drawing => drawing.Id == selectedDrawing);
@@ -167,7 +172,6 @@ internal sealed partial class CandlePlot
             var point = DrawingPoint(at, move.View);
             movingAnchor = move with { Preview = move.IsStart ? move.Original with { Start = point } : move.Original with { End = point } };
         }
-        else if (drawingStart.HasValue && CurrentView() is { } view) drawingPreview = DrawingPoint(at, view);
         else return false;
         InvalidateVisual();
         return true;
@@ -189,12 +193,14 @@ internal sealed partial class CandlePlot
         DrawingsChanged?.Invoke(value);
     }
 
-    private ChartPoint DrawingPoint(Point at, View view)
+    private ChartPoint DrawingPoint(Point at, View view) => DrawingPoint(at, view, Keyboard.Modifiers);
+
+    private ChartPoint DrawingPoint(Point at, View view, ModifierKeys modifiers)
     {
         at = view.Bound(at);
         var point = new ChartPoint(view.Time(at.X), view.Price(at.Y));
         var modifier = Magnet();
-        return modifier != ModifierKeys.None && (Keyboard.Modifiers & modifier) == modifier
+        return modifier != ModifierKeys.None && (modifiers & modifier) == modifier
             ? ChartGeometry.Snap(point, candles, BarTime) : point;
     }
 
@@ -226,9 +232,6 @@ internal sealed partial class CandlePlot
             if (movingAnchor is { } move && drawing.Id == move.Original.Id) Paint(move.Preview, true);
             else Paint(drawing, drawing.Id == selectedDrawing);
         }
-        if (drawingTool is { } kind && drawingStart is { } first && drawingPreview is { } preview)
-            Paint(new(Guid.Empty, kind, first, preview), true);
-
         void Paint(ChartDrawing drawing, bool selected)
         {
             if (VisibleLine(drawing, view) is { } line) dc.DrawLine(selected ? selectedLine : drawingLine, line.Start, line.End);
@@ -240,6 +243,43 @@ internal sealed partial class CandlePlot
         void Handle(Point point)
         {
             if (view.Plot.Contains(point)) dc.DrawEllipse(accent, null, point, 3.5, 3.5);
+        }
+    }
+
+    internal void RefreshDrawingMagnet(Key key, ModifierKeys modifiers)
+    {
+        var modifier = key switch
+        {
+            Key.LeftShift or Key.RightShift => ModifierKeys.Shift,
+            Key.LeftCtrl or Key.RightCtrl => ModifierKeys.Control,
+            Key.LeftAlt or Key.RightAlt => ModifierKeys.Alt,
+            _ => ModifierKeys.None
+        };
+        if (drawingTool.HasValue && crosshairPosition.HasValue && modifier != ModifierKeys.None && Magnet() == modifier)
+            DrawCrosshair(modifiers);
+    }
+
+    private void DrawDrawingPreview(DrawingContext dc, View view, Point at, ModifierKeys modifiers, double priceStep)
+    {
+        if (drawingTool is not { } kind || !view.ContainsPricePlot(at)) return;
+        var point = DrawingPoint(at, view, modifiers);
+        var preview = new ChartDrawing(Guid.Empty, kind, drawingStart ?? point, point);
+        var line = VisibleLine(preview, view);
+
+        dc.PushClip(crosshairPanes[0].Clip);
+        if (line is { } path) dc.DrawLine(selectedLine, path.Start, path.End);
+        var anchor = Screen(preview.Start, view);
+        if (view.Plot.Contains(anchor)) dc.DrawEllipse(accent, null, anchor, 3.5, 3.5);
+        var end = Screen(point, view);
+        if (drawingStart.HasValue && end != anchor && view.Plot.Contains(end)) dc.DrawEllipse(accent, null, end, 3.5, 3.5);
+        dc.Pop();
+
+        if (preview.Horizontal && line is { } horizontal)
+        {
+            var badge = MakePriceLevelBadge(new(point.Price, horizontal.End.Y, Selected: true), view.Plot);
+            dc.PushClip(new RectangleGeometry(PriceAxisBounds(view.Plot)));
+            DrawPriceLevelBadge(dc, badge, priceStep);
+            dc.Pop();
         }
     }
 }

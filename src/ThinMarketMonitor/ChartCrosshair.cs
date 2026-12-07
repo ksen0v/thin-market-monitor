@@ -43,7 +43,7 @@ internal sealed partial class CandlePlot
     protected override void OnMouseLeave(MouseEventArgs e)
     {
         base.OnMouseLeave(e);
-        if (KeepCrosshairOnAlert?.Invoke() != true) SetCrosshairPosition(null);
+        if (drawingTool.HasValue || KeepCrosshairOnAlert?.Invoke() != true) SetCrosshairPosition(null);
     }
 
     private void UpdateCrosshairAxes(View? view, double priceStep, Rect priceBadge, IReadOnlyList<InterestScale?> interestScales)
@@ -85,7 +85,7 @@ internal sealed partial class CandlePlot
         DrawCrosshair();
     }
 
-    private void DrawCrosshair()
+    private void DrawCrosshair(ModifierKeys? drawingModifiers = null)
     {
         using var dc = crosshair.RenderOpen();
         if (crosshairPosition is not { } at || crosshairView is not { } view)
@@ -101,6 +101,7 @@ internal sealed partial class CandlePlot
             return;
         }
 
+        bool drawingInPrice = active == 0 && drawingTool.HasValue;
         var top = new Point(at.X, crosshairPanes[0].Bounds.Top);
         var bottom = new Point(at.X, crosshairPanes[^1].Bounds.Bottom);
         // Keep the time guide aligned across panes without drawing through headers or scales.
@@ -110,17 +111,18 @@ internal sealed partial class CandlePlot
             dc.PushClip(i == 0 ? crosshairPriceClip ?? clip : clip);
             dc.DrawLine(crosshairStroke, at, top);
             dc.DrawLine(crosshairStroke, at, bottom);
-            if (i == active)
+            if (i == active && !drawingInPrice)
             {
                 dc.DrawLine(crosshairStroke, at, new Point(bounds.Left, at.Y));
                 dc.DrawLine(crosshairStroke, at, new Point(bounds.Right, at.Y));
             }
             dc.Pop();
         }
-        DrawCrosshairLabels(dc, view, at, active);
+        DrawCrosshairLabels(dc, view, at, active, drawingInPrice);
+        if (drawingInPrice) DrawDrawingPreview(dc, view, at, drawingModifiers ?? Keyboard.Modifiers, crosshairPriceStep);
     }
 
-    private void DrawCrosshairLabels(DrawingContext dc, View view, Point at, int active)
+    private void DrawCrosshairLabels(DrawingContext dc, View view, Point at, int active, bool drawingInPrice)
     {
         var moment = DateTimeOffset.FromUnixTimeMilliseconds((long)Math.Floor(view.Time(at.X))).ToLocalTime();
         string date = ChartAxis.DateLabel(moment, seconds: Frame < 60);
@@ -131,6 +133,11 @@ internal sealed partial class CandlePlot
         double x = Math.Clamp(at.X - width / 2, view.Plot.Left, Math.Max(view.Plot.Left, view.Plot.Right - width));
         DrawCrosshairLabel(dc, time, new Rect(x, ActualHeight - TimeAxisHeight, width, TimeAxisHeight), centered: true);
 
+        if (drawingInPrice)
+        {
+            AlertTargetChanged?.Invoke(null);
+            return;
+        }
         var pane = crosshairPanes[active].Bounds;
         string? value = null;
         if (active == 0)

@@ -339,7 +339,7 @@ internal sealed partial class SettingsPanel
         panel.Children.Add(Terminal.Heading("Графики"));
         AddDiagnostic(panel, "ЛКМ в области графика сдвигает обе оси. ЛКМ на шкале меняет её масштаб.");
         var ruler = AddShortcut("Линейка цены", settings.Ruler.Label);
-        var fullscreen = AddShortcut("Полный экран", settings.Fullscreen.ToString());
+        var fullscreen = AddShortcut("Полный экран", settings.FullscreenShortcut.Label);
         var up = AddShortcut("Следующий таймфрейм", settings.FrameUp.ToString());
         var down = AddShortcut("Предыдущий таймфрейм", settings.FrameDown.ToString());
         var magnets = new[] { ModifierKeys.Shift, ModifierKeys.Control, ModifierKeys.Alt, ModifierKeys.None };
@@ -396,7 +396,7 @@ internal sealed partial class SettingsPanel
                 return;
             }
             if ((capture != "ruler" && settings.Ruler.Mouse == null && settings.Ruler.Key == e.Key) ||
-                (capture != "fullscreen" && settings.Fullscreen == e.Key) ||
+                (capture != "fullscreen" && settings.FullscreenMouse == null && settings.Fullscreen == e.Key) ||
                 (capture != "frame-up" && settings.FrameUp == e.Key) ||
                 (capture != "frame-down" && settings.FrameDown == e.Key))
             {
@@ -408,16 +408,21 @@ internal sealed partial class SettingsPanel
                 case "ruler": settings.Ruler = new(e.Key); break;
                 case "frame-up": settings.FrameUp = e.Key; break;
                 case "frame-down": settings.FrameDown = e.Key; break;
-                default: settings.Fullscreen = e.Key; break;
+                default: settings.Fullscreen = e.Key; settings.FullscreenMouse = null; break;
             }
             EndCapture();
             changed(false);
         };
         PreviewMouseDown += (_, e) =>
         {
-            if (capture != "ruler" || captureButton?.IsMouseOver != true) return;
-            settings.Ruler = new(Key.None, e.ChangedButton);
+            if (capture is not ("ruler" or "fullscreen") || captureButton == null ||
+                (!captureButton.IsMouseOver && e.Source != captureButton)) return;
             e.Handled = true;
+            if (ApplyMouseShortcut(capture == "fullscreen", e.ChangedButton, Keyboard.Modifiers) is { } error)
+            {
+                shortcutStatus.Text = error;
+                return;
+            }
             EndCapture();
             changed(false);
         };
@@ -441,10 +446,27 @@ internal sealed partial class SettingsPanel
             capture = action;
             captureButton = button;
             button.Content = "Ожидание ввода…";
-            shortcutStatus.Text = action == "ruler" ? "Нажмите клавишу или кнопку мыши на этом поле. Esc — отмена."
+            shortcutStatus.Text = action is "ruler" or "fullscreen" ? "Нажмите клавишу или кнопку мыши на этом поле. Esc — отмена."
                 : "Нажмите клавишу. Esc — отмена.";
             button.Focus();
         }
+    }
+
+    private string? ApplyMouseShortcut(bool fullscreen, MouseButton button, ModifierKeys modifiers)
+    {
+        if (modifiers != ModifierKeys.None) return "Нажмите кнопку мыши без клавиш-модификаторов.";
+        if (fullscreen)
+        {
+            if (!ChartGesture.FullscreenMouseBindable(button)) return "Левая кнопка используется для управления графиком.";
+            if (settings.Ruler.Mouse == button) return "Эта кнопка уже назначена линейке.";
+            settings.FullscreenMouse = button;
+        }
+        else
+        {
+            if (settings.FullscreenMouse == button) return "Эта кнопка уже назначена полноэкранному режиму.";
+            settings.Ruler = new(Key.None, button);
+        }
+        return null;
     }
 
     private StackPanel OverviewOptions()
@@ -579,7 +601,7 @@ internal sealed partial class SettingsPanel
         if (captureButton != null) captureButton.Content = capture switch
         {
             "ruler" => settings.Ruler.Label, "frame-up" => settings.FrameUp.ToString(), "frame-down" => settings.FrameDown.ToString(),
-            _ => settings.Fullscreen.ToString()
+            _ => settings.FullscreenShortcut.Label
         };
         capture = null;
         captureButton = null;

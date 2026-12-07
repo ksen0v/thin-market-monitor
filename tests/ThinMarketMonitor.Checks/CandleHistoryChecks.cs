@@ -29,9 +29,11 @@ internal static class CandleHistoryChecks
 
         books.Paths.Clear();
         books.LatestCount = 100;
-        var capped = await api.CandlePage(Wxt, 60, before, 220, ct);
-        CheckContiguous(capped, initial[0].Time, 220, "WXT latest endpoint capped at 100");
-        Check(books.Paths.Count == 3, "a capped latest response is supplemented before its oldest candle");
+        int initialCount = CandlePlot.InitialHistoryBars(60);
+        var capped = await api.CandlePage(Wxt, 60, before, initialCount, ct);
+        CheckContiguous(capped, before - initialCount * Minute, 440, "WXT fills the new default window across capped pages");
+        Check(books.Paths.Count == 5 && books.Paths.Skip(1).All(path => path == "/api/v3/market/historyKlines"),
+            "a capped latest response is supplemented before its oldest candle");
 
         books.FailHistory = true;
         var partial = new List<Candle>();

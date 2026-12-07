@@ -116,14 +116,7 @@ internal sealed partial class CandlePlot
     {
         priceLevelBadges = null;
         if (priceAlertLevels.Length == 0 && drawings.Length == 0) return;
-        const double height = 16, gap = 2;
-        var plot = view.Plot;
-        if (plot.Height < height + 2 * gap) return;
-
-        double axisWidth = ActualWidth - plot.Right;
-        var alerts = VisiblePriceAlerts(view).OrderBy(level => level.Y)
-            .Select(level => new PriceLevelBadge(level, new Rect(plot.Right, level.Y - height / 2, axisWidth - 2, height)))
-            .ToArray();
+        if (view.Plot.Height < 20) return;
         var levels = new List<PriceLevel>();
         foreach (var drawing in drawings)
         {
@@ -132,46 +125,70 @@ internal sealed partial class CandlePlot
             if (VisibleLine(placed, view) is { } line)
                 levels.Add(new(placed.Start.Price, line.End.Y, drawing.Id == selectedDrawing));
         }
-        if (levels.Count == 0 && alerts.Length == 0) return;
-
-        var occupied = alerts.Select(badge => badge.Bounds).ToList();
-        priceLevelBadges = [];
-        foreach (var level in levels.OrderByDescending(level => level.Selected).ThenBy(level => level.Y))
-        {
-            var top = NearestBadgeTop(level.Y - height / 2, plot, height, gap, occupied);
-            if (!top.HasValue) break;
-            var bounds = new Rect(plot.Right + 5, top.Value, axisWidth - 7, height);
-            priceLevelBadges.Add(new(level, bounds));
-            int index = occupied.FindIndex(other => other.Top > bounds.Top);
-            occupied.Insert(index < 0 ? occupied.Count : index, bounds);
-        }
-        priceLevelBadges.AddRange(alerts.OrderBy(badge => badge.Level.Selected));
+        levels.AddRange(VisiblePriceAlerts(view).OrderBy(level => level.Y));
+        priceLevelBadges = levels.OrderBy(level => level.Selected)
+            .Select(level => MakePriceLevelBadge(level, view.Plot)).ToList();
     }
 
-    private void DrawPriceLevelBadges(DrawingContext dc, View view)
+    private Rect PriceAxisBounds(Rect plot) => new(plot.Right, plot.Top, ActualWidth - plot.Right, plot.Height);
+
+    private PriceLevelBadge MakePriceLevelBadge(PriceLevel level, Rect plot)
+    {
+        const double height = 16;
+        double inset = level.IsAlert ? 0 : 1;
+        return new(level, new Rect(plot.Right + inset, level.Y - height / 2, ActualWidth - plot.Right - inset - 2, height));
+    }
+
+    private void DrawPriceLevelBadges(DrawingContext dc, View view, double priceStep)
     {
         if (priceLevelBadges == null) return;
-        var plot = view.Plot;
-        dc.PushClip(new RectangleGeometry(new Rect(plot.Right, plot.Top, ActualWidth - plot.Right, plot.Height)));
-        foreach (var (level, bounds) in priceLevelBadges)
+        dc.PushClip(new RectangleGeometry(PriceAxisBounds(view.Plot)));
+        foreach (var badge in priceLevelBadges) DrawPriceLevelBadge(dc, badge, priceStep);
+        dc.Pop();
+    }
+
+    private void DrawPriceLevelBadge(DrawingContext dc, PriceLevelBadge badge, double priceStep)
+    {
+        var (level, bounds) = badge;
+        dc.DrawRoundedRectangle(level.Selected ? accent : level.IsAlert ? warningBadge : drawingBadge, null, bounds, 3, 3);
+        var foreground = level.Selected ? onAccent : levelText;
+        double inset = level.IsAlert ? 4 : 3;
+        double width = bounds.Width - 2 * inset;
+        FormattedText label;
+        if (level.IsAlert)
         {
-            double center = bounds.Top + bounds.Height / 2;
-            if (!level.IsAlert) dc.DrawLine(new Pen(level.Selected ? levelText : accent, 1),
-                new Point(plot.Right, level.Y), new Point(bounds.Left, center));
-            dc.DrawRoundedRectangle(level.Selected ? accent : level.IsAlert ? warningBadge : drawingBadge, null, bounds, 3, 3);
-            var foreground = level.Selected ? onAccent : levelText;
-            var label = Text(PriceAlert.Format(level.Price), foreground);
-            double width = bounds.Width - 8;
+            label = Text(PriceAlert.Format(level.Price), foreground);
             FitAxisLabel(label, width);
             for (int precision = 10; label.Width > width && precision >= 4; precision -= 2)
             {
                 label = Text(level.Price.ToString($"G{precision}", Russian), foreground);
                 FitAxisLabel(label, width);
             }
-            dc.PushClip(new RectangleGeometry(bounds));
-            dc.DrawText(label, new Point(bounds.Left + 4, center - label.Height / 2));
-            dc.Pop();
         }
+        else label = DrawingPriceLabel(level.Price, priceStep, foreground, width);
+        dc.PushClip(new RectangleGeometry(bounds));
+        dc.DrawText(label, new Point(bounds.Left + inset, bounds.Top + (bounds.Height - label.Height) / 2));
         dc.Pop();
+    }
+
+    private FormattedText DrawingPriceLabel(double price, double priceStep, Brush foreground, double width)
+    {
+        double magnitude = Math.Abs(price);
+        double resolution = priceStep / 100;
+        if (magnitude > 0) resolution = Math.Min(resolution, magnitude / 10);
+        var label = Text(ChartAxis.PriceLabel(price, resolution), foreground);
+        // Prefer a shorter decimal, then compact exponent notation, at the same font size as the axis.
+        while (label.Width > width && resolution > 0 && resolution * 10 <= Math.Min(magnitude, 1))
+        {
+            resolution *= 10;
+            label = Text(ChartAxis.PriceLabel(price, resolution), foreground);
+        }
+        if (label.Width <= width) return label;
+        foreach (var format in new[] { "0.##E-0", "0.#E-0", "0E-0" })
+        {
+            label = Text(price.ToString(format, Russian), foreground);
+            if (label.Width <= width) break;
+        }
+        return label;
     }
 }

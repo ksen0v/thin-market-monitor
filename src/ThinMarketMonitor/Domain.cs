@@ -75,6 +75,9 @@ internal record ChartGesture(Key Key, MouseButton? Mouse = null)
 
     public static bool Bindable(Key key) => key is >= Key.A and <= Key.Z or >= Key.D0 and <= Key.D9
         or >= Key.F1 and <= Key.F24 or >= Key.NumPad0 and <= Key.NumPad9 or Key.Space;
+
+    internal static bool FullscreenMouseBindable(MouseButton button) =>
+        button is MouseButton.Right or MouseButton.Middle or MouseButton.XButton1 or MouseButton.XButton2;
 }
 internal record Catalog(IReadOnlyList<Market> Markets, string? Error = null, bool ConnectionFailed = false);
 internal record CellChoice(string Key, bool Pinned, long Order = 0, int Frame = 60);
@@ -217,6 +220,8 @@ internal sealed class Settings
     public Dictionary<string, Dictionary<Venue, string>> OverviewInterestContracts { get; set; } = new(StringComparer.Ordinal);
     public Dictionary<string, ChartPaneWeights> ChartPaneWeights { get; set; } = new(StringComparer.Ordinal);
     public Key Fullscreen { get; set; } = Key.F;
+    public MouseButton? FullscreenMouse { get; set; }
+    internal ChartGesture FullscreenShortcut => new(Fullscreen, FullscreenMouse);
     public int Grid { get; set; } = 2;
     public CellChoice?[] Cells { get; set; } = new CellChoice?[9];
 
@@ -322,6 +327,9 @@ internal sealed class Settings
         settings.Cells = (settings.Cells ?? []).Take(9).Concat(new CellChoice?[9]).Take(9).ToArray();
         settings.Grid = settings.Grid == 3 ? 3 : 2;
         if (!ChartGesture.Bindable(settings.Fullscreen)) settings.Fullscreen = Key.F;
+        if (settings.FullscreenMouse is { } fullscreenButton &&
+            (!ChartGesture.FullscreenMouseBindable(fullscreenButton) || settings.Ruler?.Mouse == fullscreenButton))
+            settings.FullscreenMouse = null;
         if (settings.ChartMagnet is not (ModifierKeys.None or ModifierKeys.Shift or ModifierKeys.Control or ModifierKeys.Alt))
             settings.ChartMagnet = ModifierKeys.Shift;
         settings.ChartDrawings = (settings.ChartDrawings ?? []).Where(pair => pair.Value != null && !string.IsNullOrWhiteSpace(pair.Key))
@@ -348,9 +356,13 @@ internal sealed class Settings
         settings.ChartPaneWeights = (settings.ChartPaneWeights ?? []).Where(pair => pair.Value is { Valid: true } && !string.IsNullOrWhiteSpace(pair.Key))
             .ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.Ordinal);
         if (settings.Ruler == null || (settings.Ruler.Mouse is { } mouse ? !Enum.IsDefined(mouse)
-                : !ChartGesture.Bindable(settings.Ruler.Key) || settings.Ruler.Key == settings.Fullscreen))
+                : !ChartGesture.Bindable(settings.Ruler.Key) || settings.FullscreenMouse == null && settings.Ruler.Key == settings.Fullscreen))
+        {
             settings.Ruler = new(Key.None, MouseButton.Middle);
-        bool ValidFrameKey(Key key) => (ChartGesture.Bindable(key) || key is Key.Up or Key.Down) && key != settings.Fullscreen &&
+            if (settings.FullscreenMouse == MouseButton.Middle) settings.FullscreenMouse = null;
+        }
+        bool ValidFrameKey(Key key) => (ChartGesture.Bindable(key) || key is Key.Up or Key.Down) &&
+            (settings.FullscreenMouse != null || key != settings.Fullscreen) &&
             (settings.Ruler.Mouse != null || key != settings.Ruler.Key);
         if (!ValidFrameKey(settings.FrameUp)) settings.FrameUp = Key.Up;
         if (!ValidFrameKey(settings.FrameDown) || settings.FrameUp == settings.FrameDown)

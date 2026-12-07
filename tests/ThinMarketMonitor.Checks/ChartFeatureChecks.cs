@@ -291,6 +291,8 @@ internal static class ChartFeatureChecks
             Check(!HasCrosshair(plot), "leaving a signal chart clears the crosshair");
             CheckChartGridPan(plot);
             plot.Set(bars, reset: true);
+            CheckInitialViewport(plot, bars[^1]);
+            CheckDrawingPriceBadges(plot, bars);
             typeof(CandlePlot).GetMethod("SetPrice", Private)!.Invoke(plot, [-20d, 40d]);
             var view = typeof(CandlePlot).GetMethod("CurrentView", Private)!.Invoke(plot, null)!;
             var bounds = (Rect)view.GetType().GetProperty("Plot")!.GetValue(view)!;
@@ -314,11 +316,29 @@ internal static class ChartFeatureChecks
                 rail.CornerRadius.TopLeft > 0 && rail.VerticalAlignment == VerticalAlignment.Center,
                 "drawing tools open on the left in a rounded, vertically centered panel");
             Click(tools[DrawingKind.HorizontalRay]);
+            plot.UpdateLayout();
             view = typeof(CandlePlot).GetMethod("CurrentView", Private)!.Invoke(plot, null)!;
             bounds = (Rect)view.GetType().GetProperty("Plot")!.GetValue(view)!;
             double rayY = (double)view.GetType().GetMethod("Y")!.Invoke(view, [-16d])!;
-            typeof(CandlePlot).GetMethod("DrawingClick", Private)!.Invoke(plot, [new Point(bounds.Left + 10, rayY), view]);
-            Check(settings.ChartDrawings[Bitcoin.Key] is [{ Start.Price: < 0 }], "the drawing action stores time/price anchors for this market");
+            var placement = new Point(bounds.Left + 10, rayY);
+            SetCrosshair(plot, placement);
+            Check(PreviewLines(plot).Any(line => (line.StartPoint - placement).Length < .001 &&
+                (line.EndPoint - new Point(bounds.Right, rayY)).Length < .001) &&
+                Field<ChartDrawing[]>(plot, "drawings").Length == 0, "a horizontal ray follows the cursor before being saved");
+            plot.RefreshDrawingMagnet(Key.LeftShift, ModifierKeys.Shift);
+            double snappedY = (double)view.GetType().GetMethod("Y")!.Invoke(view, [bars[0].Low])!;
+            Check(PreviewLines(plot).Any(line => Math.Abs(line.StartPoint.Y - snappedY) < .001 && line.EndPoint.X == bounds.Right),
+                "holding the magnet snaps an armed tool to the candle while the mouse is stationary");
+            plot.RefreshDrawingMagnet(Key.LeftShift, ModifierKeys.None);
+            Check(PreviewLines(plot).Any(line => (line.StartPoint - placement).Length < .001),
+                "releasing the magnet restores the raw pointer position");
+            plot.RaiseEvent(new MouseEventArgs(Mouse.PrimaryDevice, Environment.TickCount) { RoutedEvent = Mouse.MouseLeaveEvent });
+            Check(!HasCrosshair(plot) && plot.CurrentDrawingTool == DrawingKind.HorizontalRay,
+                "leaving the plot hides the preview and retains the armed tool");
+            SetCrosshair(plot, placement);
+            typeof(CandlePlot).GetMethod("DrawingClick", Private)!.Invoke(plot, [placement, view]);
+            Check(settings.ChartDrawings[Bitcoin.Key] is [{ Start.Price: var placedPrice }] && Math.Abs(placedPrice + 16) < .001,
+                "the click stores the time and price anchor shown in the preview for this market");
             Click(tools[DrawingKind.HorizontalLine]);
             typeof(CandlePlot).GetMethod("DrawingClick", Private)!.Invoke(plot, [new Point(bounds.Left + 35, bounds.Top + bounds.Height * .34), view]);
             window.UpdateLayout();
@@ -333,11 +353,13 @@ internal static class ChartFeatureChecks
                 .GroupBy(run => Math.Round(run.GlyphRun.BaselineOrigin.Y, 2))
                 .Select(parts => string.Concat(parts.OrderBy(run => run.GlyphRun.BaselineOrigin.X)
                     .Select(run => new string(run.GlyphRun.Characters.ToArray())))).ToArray();
-            Check(clipped is { } line && line.Start.X == bounds.Left && line.End.X == bounds.Right &&
-                original.All(item => glyphs.Contains(PriceAlert.Format(item.Start.Price))),
+            double step = ChartAxis.NiceStep(40, Math.Max(2, (int)(bounds.Height / 42)));
+            string[] labels = original.Select(item => ChartAxis.PriceLabel(item.Start.Price, step / 100)).ToArray();
+            Check(clipped is { } line && line.Start.X == bounds.Left && line.End.X == bounds.Right && labels.All(glyphs.Contains),
                 $"both horizontal drawings have price-scale labels and the two-way line spans the plot ({bounds}, {clipped}; " +
-                $"expected {string.Join(" / ", original.Select(item => PriceAlert.Format(item.Start.Price)))}; " +
+                $"expected {string.Join(" / ", labels)}; " +
                 $"rendered {string.Join(" / ", glyphs)})");
+            CheckTwoPointPreviews(plot, view, bounds);
             cell.SetFrame(300);
             Check(Field<ChartDrawing[]>(plot, "drawings").SequenceEqual(original) &&
                 Settings.Deserialize(JsonSerializer.Serialize(settings)).ChartDrawings[Bitcoin.Key].SequenceEqual(original),
@@ -411,6 +433,7 @@ internal static class ChartFeatureChecks
             Click(preferences);
             Check(AutomationProperties.GetItemStatus(preferences) == "Активный раздел", "bottom navigation marks the settings as active");
             CheckDiagnostics(window, settings);
+            CheckFullscreenSettings(window, settings);
             Click(overview);
             await requests.Canceled.Task.WaitAsync(TimeSpan.FromSeconds(5));
             await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
@@ -428,6 +451,8 @@ internal static class ChartFeatureChecks
             var overviewEth = new Market(Venue.Gate, "ETH_USDT", "ETH", "USDT", new("futures/usdt", Streaming: false, Perpetual: true));
             overviewChart.Assign(overviewEth, false);
             overviewChart.Plot.Set(bars);
+            CheckInitialViewport(overviewChart.Plot, bars[^1]);
+            CheckMouseFullscreen(window, overviewChart);
             double overviewHeight = window.Height;
             window.Height = window.MinHeight;
             CheckPriceLabelsOnMove(overviewChart.Plot, bars);
@@ -463,18 +488,24 @@ internal static class ChartFeatureChecks
             Check(!settings.Overview && cell.Choice is { Key: var key, Pinned: true } && key == Bitcoin.Key,
                 "switching back restores the signal grid and selection");
 
-            typeof(MainWindow).GetMethod("EnterFullscreen", Private)!.Invoke(window, [cell, false]);
+            plot.Set(bars);
+            CheckMouseFullscreen(window, cell);
+            settings.FullscreenMouse = null;
+            plot.Focus();
+            PressFullscreenKey();
             window.UpdateLayout();
             Check(button.IsVisible && rail.IsVisible && featureMenu.IsVisible && bottom.Visibility == Visibility.Collapsed,
                 "fullscreen expands the drawing tools and keeps indicators available");
             plot.Set(bars);
             CheckCrosshair(plot);
-            typeof(MainWindow).GetMethod("ExitFullscreen", Private)!.Invoke(window, null);
+            PressFullscreenKey();
             Check(rail.Visibility == Visibility.Collapsed && !HasCrosshair(plot),
                 "leaving fullscreen restores the compact toolbar and clears the old crosshair");
             cell.Assign(Bitcoin with { Symbol = "ETHUSDT", Base = "ETH", Contract = Bitcoin.Contract! with { Streaming = false } }, true);
             Check(Field<ChartDrawing[]>(plot, "drawings").Length == 0 && (Field<IndicatorDisplay?>(plot, "indicators")?.Interest.Length ?? 0) == 0,
                 "a different market shows its own annotations and indicator setup");
+            plot.Set(bars);
+            CheckInitialViewport(plot, bars[^1]);
 
             void ToggleOverview(string caption)
             {
@@ -484,6 +515,13 @@ internal static class ChartFeatureChecks
             }
             Point CandleCenter(Candle candle) => new((double)overviewView.GetType().GetMethod("X")!
                 .Invoke(overviewView, [(double)candle.Time + 30_000])!, 20);
+            void PressFullscreenKey()
+            {
+                var args = new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(window)!, Environment.TickCount, Key.F)
+                    { RoutedEvent = Keyboard.PreviewKeyDownEvent };
+                window.RaiseEvent(args);
+                Check(args.Handled, "the keyboard binding still toggles fullscreen when selected");
+            }
         }
         finally { window.Close(); }
 
@@ -510,6 +548,150 @@ internal static class ChartFeatureChecks
 
     private static Button[] HeaderButtons(ChartCell chart) => ((DockPanel)Field<Border>(chart, "headerFrame").Child)
         .Children.OfType<StackPanel>().SelectMany(panel => panel.Children.OfType<Button>()).ToArray();
+
+    private static void CheckInitialViewport(CandlePlot plot, Candle last)
+    {
+        plot.UpdateLayout();
+        var view = typeof(CandlePlot).GetMethod("CurrentView", Private)!.Invoke(plot, null)!;
+        var type = view.GetType();
+        var bounds = (Rect)type.GetProperty("Plot")!.GetValue(view)!;
+        double x = (double)type.GetMethod("X")!.Invoke(view, [last.Time + plot.Frame * 500d])!;
+        Check(Field<double>(plot, "visible") == 440 && Math.Abs((x - bounds.Left) / bounds.Width - .8) < .001 &&
+            CandlePlot.InitialHistoryBars(60) == 440 && CandlePlot.InitialHistoryBars(15) == 100,
+            "new markets open with 440 intervals, the latest candle at 80%, and bounded seconds paging");
+    }
+
+    private static IEnumerable<LineGeometry> PreviewLines(CandlePlot plot) => Drawings(CrosshairVisual(plot).Drawing)
+        .OfType<GeometryDrawing>().Where(drawing => drawing.Pen?.Thickness == 1.5).Select(drawing => drawing.Geometry).OfType<LineGeometry>();
+
+    private static void CheckTwoPointPreviews(CandlePlot plot, object view, Rect bounds)
+    {
+        var first = new Point(bounds.Left + bounds.Width * .3, bounds.Top + bounds.Height * .5);
+        var second = new Point(bounds.Left + bounds.Width * .5, bounds.Top + bounds.Height * .65);
+        var click = typeof(CandlePlot).GetMethod("DrawingClick", Private)!;
+        var before = Field<ChartDrawing[]>(plot, "drawings");
+        foreach (var kind in new[] { DrawingKind.Ray, DrawingKind.Segment })
+        {
+            plot.BeginDrawing(kind);
+            plot.UpdateLayout();
+            SetCrosshair(plot, first);
+            Check(!PreviewLines(plot).Any() && Drawings(CrosshairVisual(plot).Drawing).OfType<GeometryDrawing>()
+                .Any(item => item.Geometry is EllipseGeometry dot && (dot.Center - first).Length < .001),
+                "a two-point tool previews its first anchor");
+            click.Invoke(plot, [first, view]);
+            SetCrosshair(plot, second);
+            Check(PreviewLines(plot).Any(line => (line.StartPoint - first).Length < .001 &&
+                (kind == DrawingKind.Ray ? line.EndPoint.X > second.X : (line.EndPoint - second).Length < .001)),
+                "a ray extends through the cursor while a segment ends at it");
+            Check(plot.CancelDrawing() && !PreviewLines(plot).Any() && Field<ChartDrawing[]>(plot, "drawings").SequenceEqual(before),
+                "canceling discards only the unplaced drawing");
+        }
+    }
+
+    private static void CheckDrawingPriceBadges(CandlePlot plot, Candle[] bars)
+    {
+        const double precise = .03678309278, nearby = .03679;
+        var viewMethod = typeof(CandlePlot).GetMethod("CurrentView", Private)!;
+        typeof(CandlePlot).GetMethod("SetPrice", Private)!.Invoke(plot, [.034, .006]);
+        var first = new ChartDrawing(Guid.NewGuid(), DrawingKind.HorizontalLine, new(bars[^1].Time, precise), default);
+        var second = first with { Id = Guid.NewGuid(), Start = first.Start with { Price = nearby } };
+        plot.SetDrawings([first, second]);
+        typeof(CandlePlot).GetField("selectedDrawing", Private)!.SetValue(plot, first.Id);
+        foreach (double width in new[] { 200d, 150d })
+        {
+            plot.Width = width;
+            plot.InvalidateVisual();
+            plot.UpdateLayout();
+            var view = viewMethod.Invoke(plot, null)!;
+            var type = view.GetType();
+            var badgeBounds = ((System.Collections.IEnumerable)typeof(CandlePlot).GetField("priceLevelBadges", Private)!.GetValue(plot)!)
+                .Cast<object>().Select(badge => (Rect)badge.GetType().GetProperty("Bounds")!.GetValue(badge)!).ToArray();
+            double y = (double)type.GetMethod("Y")!.Invoke(view, [precise])!;
+            double neighborY = (double)type.GetMethod("Y")!.Invoke(view, [nearby])!;
+            Check(badgeBounds is [var neighborBadge, var selectedBadge] && selectedBadge.IntersectsWith(neighborBadge) &&
+                Math.Abs(selectedBadge.Top + selectedBadge.Height / 2 - y) < .001 &&
+                Math.Abs(neighborBadge.Top + neighborBadge.Height / 2 - neighborY) < .001,
+                "nearby price labels overlap at their exact levels and the selected label is drawn last");
+            Check(Field<ChartDrawing[]>(plot, "drawings")[0].Start.Price == precise, "label rounding leaves the stored price unchanged");
+            var sample = (FormattedText)typeof(CandlePlot).GetMethod("DrawingPriceLabel", Private)!
+                .Invoke(plot, [precise, .002, Brushes.White, badgeBounds[1].Width - 6])!;
+            Check(sample.Width <= badgeBounds[1].Width - 6 && (width < 160 || sample.Text == "0,03678"),
+                "standard labels add two digits beyond the grid, then shorten to fit a compact axis");
+            var rect = (Rect)type.GetProperty("Plot")!.GetValue(view)!;
+            var glyphs = Drawings(VisualTreeHelper.GetDrawing(plot)).OfType<GlyphRunDrawing>()
+                .Where(run => run.GlyphRun.BaselineOrigin.X >= rect.Right &&
+                    Math.Abs(run.GlyphRun.BaselineOrigin.Y - y) <= 7).ToArray();
+            Check(glyphs.Length > 0 && glyphs.All(run => run.GlyphRun.FontRenderingEmSize == 11),
+                "drawing badges retain the price scale's font size at both widths");
+        }
+        plot.ClearValue(FrameworkElement.WidthProperty);
+        plot.SetDrawings([]);
+        plot.Set(bars, reset: true);
+        plot.UpdateLayout();
+    }
+
+    private static void CheckFullscreenSettings(MainWindow window, Settings settings)
+    {
+        var panel = Field<SettingsPanel>(window, "settingsPanel");
+        var pages = Field<FrameworkElement[]>(panel, "pages");
+        var shortcut = pages.Select((page, index) => (Page: page as StackPanel, Index: index))
+            .SelectMany(page => (page.Page?.Children.OfType<DockPanel>() ?? []).SelectMany(row => row.Children.OfType<Button>())
+                .Select(button => (Button: button, page.Index)))
+            .Single(target => AutomationProperties.GetName(target.Button) == "Переназначить · Полный экран");
+        Field<Button[]>(panel, "navigation")[shortcut.Index].RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        shortcut.Button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        ClickMouse(MouseButton.Middle);
+        Check(settings.FullscreenMouse == null && panel.CapturingShortcut &&
+            Field<TextBlock>(panel, "shortcutStatus").Text.Contains("линейке"), "fullscreen rejects a mouse button used by the ruler");
+        ClickMouse(MouseButton.Left);
+        Check(settings.FullscreenMouse == null && panel.CapturingShortcut, "the left button stays available to place and move drawings");
+        ClickMouse(MouseButton.Right);
+        var restored = Settings.Deserialize(JsonSerializer.Serialize(settings));
+        Check(restored.FullscreenMouse == MouseButton.Right && !panel.CapturingShortcut && Equals(shortcut.Button.Content, "ПКМ") &&
+            Settings.Deserialize("""{"Fullscreen":75}""").FullscreenMouse == null,
+            "right-click can be captured in settings and survives loading alongside legacy keyboard bindings");
+        var assign = typeof(SettingsPanel).GetMethod("ApplyMouseShortcut", Private)!;
+        Check(assign.Invoke(panel, [false, MouseButton.Right, ModifierKeys.None]) is string &&
+            settings.Ruler.Mouse == MouseButton.Middle, "the ruler cannot take the button already assigned to fullscreen");
+
+        void ClickMouse(MouseButton button)
+        {
+            var args = new MouseButtonEventArgs(Mouse.PrimaryDevice, Environment.TickCount, button)
+                { RoutedEvent = Mouse.PreviewMouseDownEvent, Source = shortcut.Button };
+            shortcut.Button.RaiseEvent(args);
+            Check(args.Handled, "the shortcut editor consumes a click on the capture button");
+        }
+    }
+
+    private static void CheckMouseFullscreen(MainWindow window, ChartCell cell)
+    {
+        var toggle = typeof(MainWindow).GetMethod("ToggleFullscreenMouse", Private)!;
+        var plot = cell.Plot;
+        window.UpdateLayout();
+        var view = typeof(CandlePlot).GetMethod("CurrentView", Private)!.Invoke(plot, null)!;
+        var bounds = (Rect)view.GetType().GetProperty("Plot")!.GetValue(view)!;
+        var center = new Point(bounds.Left + bounds.Width / 2, bounds.Top + bounds.Height / 2);
+        double manual = (double)view.GetType().GetProperty("End")!.GetValue(view)! - 120_000;
+        var end = typeof(CandlePlot).GetField("manualEnd", Private)!;
+        var count = typeof(CandlePlot).GetField("visible", Private)!;
+        var oldEnd = end.GetValue(plot);
+        var oldCount = count.GetValue(plot);
+        end.SetValue(plot, manual);
+        count.SetValue(plot, 180d);
+        Check(!Toggle(new Point(bounds.Right + 5, center.Y), MouseButton.Right) && !Toggle(center, MouseButton.Middle),
+            "the mouse fullscreen gesture leaves the axes and other buttons available");
+        Check(Toggle(center, MouseButton.Right) && ReferenceEquals(Field<ChartCell>(window, "fullscreenCell"), cell),
+            "the mouse shortcut opens the selected market chart");
+        window.UpdateLayout();
+        Check(Toggle(center, MouseButton.Right) && Field<ChartCell?>(window, "fullscreenCell") == null &&
+            Equals(end.GetValue(plot), manual) && Equals(count.GetValue(plot), 180d),
+            "the same mouse shortcut restores the workspace, retaining a custom zoom and scroll position");
+        end.SetValue(plot, oldEnd);
+        count.SetValue(plot, oldCount);
+        plot.InvalidateVisual();
+
+        bool Toggle(Point at, MouseButton button) => (bool)toggle.Invoke(window, [cell, at, button, ModifierKeys.None])!;
+    }
 
     private static void CheckDiagnostics(MainWindow window, Settings settings)
     {

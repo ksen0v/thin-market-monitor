@@ -537,7 +537,7 @@ internal sealed partial class ChartCell : Border
 internal sealed partial class CandlePlot : FrameworkElement
 {
     private const double Left = 7, Top = 7, TimeAxisHeight = 17;
-    internal const int DefaultVisibleBars = 220;
+    internal const int DefaultVisibleBars = 440;
     internal const int MaxVisibleBars = 6000;
     private const double LatestFraction = .8;
     public int Frame { get; set; } = 60;
@@ -717,7 +717,7 @@ internal sealed partial class CandlePlot : FrameworkElement
             dc.Pop();
         }
         DrawDensityLabels(dc, view, priceBadge);
-        DrawPriceLevelBadges(dc, view);
+        DrawPriceLevelBadges(dc, view, priceStep);
         if (drag is { Mode: Operation.Ruler } measure) DrawRuler(dc, measure);
         UpdateCrosshairAxes(view, priceStep, priceBadge, interestScales);
     }
@@ -784,6 +784,9 @@ internal sealed partial class CandlePlot : FrameworkElement
         base.OnMouseDown(e);
         if (BeginMouseGesture(e.GetPosition(this), e.ChangedButton, e.ClickCount)) e.Handled = true;
     }
+
+    internal bool CanToggleFullscreenAt(Point point) => drag == null && !IsMouseCaptured &&
+        CurrentView() is { } view && (view.ContainsPricePlot(point) || InterestPaneAt(point, view, axisOnly: false) != null);
 
     private bool BeginMouseGesture(Point at, MouseButton button, int clickCount)
     {

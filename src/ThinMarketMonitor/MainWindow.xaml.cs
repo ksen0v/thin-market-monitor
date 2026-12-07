@@ -107,6 +107,7 @@ public partial class MainWindow : Window, IDisposable
             cells[i] = cell;
             cell.IndicatorLayoutChanged += () => ResizeChartGrid(this, null);
             cell.PreviewMouseDown += (_, _) => activeCell = cell;
+            BindFullscreenMouse(cell);
             cell.GotKeyboardFocus += (_, _) => activeCell = cell;
             cell.FrameChanged += _ => Save();
             cell.OpenInColibri += market => colibri.Open(market);
@@ -122,6 +123,7 @@ public partial class MainWindow : Window, IDisposable
         BindPriceAlerts(overviewChart);
         overviewChart.FrameChanged += value => { settings.OverviewFrame = value; Save(); };
         overviewChart.PreviewMouseDown += (_, _) => activeCell = overviewChart;
+        BindFullscreenMouse(overviewChart);
         overviewChart.GotKeyboardFocus += (_, _) => activeCell = overviewChart;
         overviewPanel = new OverviewPanel(api, settings, () =>
         {
@@ -169,6 +171,7 @@ public partial class MainWindow : Window, IDisposable
         PreviewKeyDown += KeyPressed;
         PreviewKeyUp += (_, e) =>
         {
+            RefreshDrawingMagnet(e);
             if (keyboardRuler == null || e.Key != settings.Ruler.Key) return;
             keyboardRuler.EndKeyboardRuler();
             keyboardRuler = null;
@@ -195,6 +198,7 @@ public partial class MainWindow : Window, IDisposable
             return;
         }
         if (playerWorkspace) return;
+        RefreshDrawingMagnet(e);
         var underMouse = overviewChart.IsVisible && overviewChart.IsMouseOver ? overviewChart
             : cells.FirstOrDefault(c => c.IsMouseOver && c.IsVisible);
         var drawing = fullscreenCell ?? underMouse ?? (activeCell?.IsVisible == true ? activeCell : null);
@@ -206,7 +210,7 @@ public partial class MainWindow : Window, IDisposable
         if (e.Key is Key.Up or Key.Down && ChartSurface.IsPaneDivider(Keyboard.FocusedElement)) return;
         var focusedChart = activeCell is { IsVisible: true } focused && focused.Plot.IsKeyboardFocused ? focused : drawing;
         if (e.Key == Key.Delete && focusedChart?.Plot.DeleteChartAnnotation() == true) { e.Handled = true; return; }
-        if (e.Key == settings.Fullscreen)
+        if (settings.FullscreenMouse == null && e.Key == settings.Fullscreen)
         {
             if (!e.IsRepeat)
             {
@@ -239,6 +243,33 @@ public partial class MainWindow : Window, IDisposable
     }
 
     private static bool CancelAnnotation(CandlePlot plot) => plot.CancelPriceAlertMove() || plot.CancelDrawing();
+
+    private void RefreshDrawingMagnet(KeyEventArgs e)
+    {
+        var key = e.Key == Key.System ? e.SystemKey : e.Key;
+        if (!e.IsRepeat && key is Key.LeftShift or Key.RightShift or Key.LeftCtrl or Key.RightCtrl or Key.LeftAlt or Key.RightAlt)
+        {
+            var modifiers = Keyboard.Modifiers;
+            overviewChart.Plot.RefreshDrawingMagnet(key, modifiers);
+            foreach (var cell in cells) cell.Plot.RefreshDrawingMagnet(key, modifiers);
+        }
+    }
+
+    private void BindFullscreenMouse(ChartCell cell) => cell.Plot.PreviewMouseDown += (_, e) =>
+    {
+        if (ToggleFullscreenMouse(cell, e.GetPosition(cell.Plot), e.ChangedButton, Keyboard.Modifiers))
+            e.Handled = true;
+    };
+
+    private bool ToggleFullscreenMouse(ChartCell cell, Point at, MouseButton button, ModifierKeys modifiers)
+    {
+        if (settings.FullscreenMouse != button || modifiers != ModifierKeys.None || Overlay.Visibility == Visibility.Visible ||
+            playerWorkspace || !cell.IsVisible || !cell.HasMarket || !cell.Plot.CanToggleFullscreenAt(at)) return false;
+        if (fullscreenCell == null) EnterFullscreen(cell);
+        else if (ReferenceEquals(fullscreenCell, cell)) ExitFullscreen();
+        else return false;
+        return true;
+    }
 
     private void CancelChartGestures()
     {
