@@ -249,7 +249,7 @@ internal static class ColibriChecks
             await Task.Delay(40);
             Ensure(Keyboard.FocusedElement == before, "API confirmation does not move keyboard focus");
             panel.SetSource([Eth, Btc], visible: false);
-            typeof(OverviewPanel).GetMethod("RefreshSort", flags)!.Invoke(panel, null);
+            typeof(OverviewPanel).GetMethod("RefreshSort", flags)!.Invoke(panel, [null]);
             await Task.Delay(250);
             Ensure(events == 1 && server.Writes.Count == initial + 2, "catalog refresh and numeric sorting send nothing");
 

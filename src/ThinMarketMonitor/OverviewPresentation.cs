@@ -142,8 +142,14 @@ internal sealed partial class OverviewPanel
                     else settings.OverviewBookmarks.Remove(row.Market.Key);
                     var prioritized = settings.OverviewBookmarkPriority;
                     bool regroup = prioritized != null && (row.Bookmark == prioritized || color == prioritized);
+                    Viewport? position = null;
+                    if (regroup)
+                    {
+                        if (TableScroll is { } scroll) position = new(null, (int)scroll.VerticalOffset, scroll.HorizontalOffset);
+                        if (bookmarkMenu != null) bookmarkMenu.IsOpen = false;
+                    }
                     row.SetBookmark(color);
-                    if (regroup) RefreshSort();
+                    if (regroup) RefreshSort(position);
                 }
                 savePresentation();
             };

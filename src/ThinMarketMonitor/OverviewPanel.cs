@@ -558,18 +558,18 @@ internal sealed partial class OverviewPanel : DockPanel, IDisposable
             _ => null
         };
 
-    private void RefreshSort()
+    private void RefreshSort(Viewport? keepPosition = null)
     {
         if (view.CustomSort == null) return;
         for (int i = 1; i < view.Count; i++)
         {
             if (view.CustomSort.Compare(view.GetItemAt(i - 1), view.GetItemAt(i)) <= 0) continue;
-            SortRows();
+            SortRows(keepPosition: keepPosition);
             return;
         }
     }
 
-    private void SortRows(IComparer? sort = null)
+    private void SortRows(IComparer? sort = null, Viewport? keepPosition = null)
     {
         var scroll = pendingViewport == null ? TableScroll : null;
         int top = (int)(scroll?.VerticalOffset ?? 0);
@@ -583,9 +583,16 @@ internal sealed partial class OverviewPanel : DockPanel, IDisposable
         loadingSelection = true;
         try
         {
+            if (keepPosition != null) table.Focus();
             if (sort == null) view.Refresh();
             else view.CustomSort = sort;
             if (table.SelectedItem != selection) table.SelectedItem = selection;
+            if (keepPosition is { } viewport)
+            {
+                QueueViewportUpdate(viewport);
+                ApplyViewport(viewport);
+                return;
+            }
             bool hasCurrentCell = current.IsValid && table.Columns.Contains(current.Column);
             if (hasCurrentCell && current != table.CurrentCell) table.CurrentCell = current;
             if (scroll == null || anchor == null) return;

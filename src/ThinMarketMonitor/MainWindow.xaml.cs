@@ -141,14 +141,8 @@ public partial class MainWindow : Window, IDisposable
         OverviewDrawerHost.Content = overviewPanel;
         OverviewChartHost.Content = overviewChart;
         OverviewSourcesHost.Content = new VenueSourceStrip("Источник обзора",
-            settings.OverviewSourceRule, settings.CycleOverviewSource,
-            () =>
-            {
-                colibri.CancelPending();
-                RefreshOverview();
-                Save();
-                if (CatalogsToRetry().Length > 0) nextRetry = DateTimeOffset.MinValue;
-            });
+            settings.OverviewSourceRule, settings.CycleOverviewSource, OverviewSourcesChanged);
+        OverviewPresetsHost.Content = new OverviewPresetBar(settings, ShowDialog, CloseDialog, OverviewSourcesChanged, Save);
         OverviewDivider.AddHandler(KeyDownEvent, new KeyEventHandler(OverviewDividerKeyDown), handledEventsToo: true);
         order = cells.Max(cell => cell.Order);
 
@@ -414,6 +408,15 @@ public partial class MainWindow : Window, IDisposable
         settings.OverviewDrawer = !settings.OverviewDrawer;
         RefreshOverview();
         Save();
+    }
+
+    private void OverviewSourcesChanged()
+    {
+        colibri.CancelPending();
+        if (OverviewPresetsHost.Content is OverviewPresetBar presets) presets.RefreshSelection();
+        RefreshOverview();
+        Save();
+        if (CatalogsToRetry().Length > 0) nextRetry = DateTimeOffset.MinValue;
     }
 
     private void RefreshOverview()

@@ -206,7 +206,7 @@ internal static class OverviewSpreadChecks
                 typeof(DataGridColumnHeader).GetMethod("OnClick", InstanceMembers)!.Invoke(header, null);
             }
 
-            void RefreshValues() => typeof(OverviewPanel).GetMethod("RefreshSort", InstanceMembers)!.Invoke(panel, null);
+            void RefreshValues() => typeof(OverviewPanel).GetMethod("RefreshSort", InstanceMembers)!.Invoke(panel, [null]);
         }
         finally { window.Close(); }
         Console.WriteLine("Overview header sorting starts at the first row, survives a concurrent metric refresh and preserves selection.");

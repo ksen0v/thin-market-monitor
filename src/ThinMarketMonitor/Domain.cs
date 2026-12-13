@@ -93,6 +93,15 @@ internal record OverviewColumn(MetricKind Kind, int Minutes)
     internal string WidthKey => FormattableString.Invariant($"{Kind}:{Minutes}");
 }
 internal enum BookmarkColor { Gold, Green, Blue, Pink, Violet }
+internal sealed record OverviewMarketPreset(Guid Id, string Name, MarketSource[] Included, MarketSource[] Excluded)
+{
+    internal OverviewMarketPreset Normalize()
+    {
+        var excluded = MarketSource.All.Where(source => Excluded?.Contains(source) == true).ToArray();
+        return this with { Name = Name?.Trim() ?? "", Excluded = excluded,
+            Included = MarketSource.All.Where(source => Included?.Contains(source) == true && !excluded.Contains(source)).ToArray() };
+    }
+}
 
 internal sealed class Settings
 {
@@ -126,6 +135,8 @@ internal sealed class Settings
     public MarketSource OverviewSource { get; set; } = new(Venue.KuCoin);
     public MarketSource[]? OverviewSources { get; set; }
     public MarketSource[]? OverviewExcludedSources { get; set; }
+    public OverviewMarketPreset[] OverviewMarketPresets { get; set; } = [];
+    public Guid? ActiveOverviewMarketPreset { get; set; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public HashSet<Venue>? OverviewDisabledVenues { get; set; }
     public Dictionary<Venue, ListingRule> OverviewSpotRules { get; set; } = [];
@@ -157,6 +168,15 @@ internal sealed class Settings
         OverviewSources = ListingFilter.SetSource(EnabledOverviewSources(), source, next == ListingRule.Require);
         OverviewExcludedSources = ListingFilter.SetSource(OverviewExcludedSources ?? [], source, next == ListingRule.Exclude);
         OverviewDisabledVenues = null;
+        ActiveOverviewMarketPreset = null;
+    }
+
+    internal void ApplyOverviewMarketPreset(OverviewMarketPreset preset)
+    {
+        OverviewSources = preset.Included;
+        OverviewExcludedSources = preset.Excluded;
+        OverviewDisabledVenues = null;
+        ActiveOverviewMarketPreset = preset.Id;
     }
     public int OverviewFrame { get; set; } = 60;
     public OverviewColumn[] OverviewColumns { get; set; } = [new(MetricKind.Turnover, 1440), new(MetricKind.Change, 1440)];
@@ -280,6 +300,12 @@ internal sealed class Settings
             (settings.OverviewDisabledVenues == null && settings.OverviewRule(source) == ListingRule.Exclude &&
                 !settings.OverviewSources.Contains(source))).ToArray();
         settings.OverviewDisabledVenues = null;
+        settings.OverviewMarketPresets = (settings.OverviewMarketPresets ?? []).OfType<OverviewMarketPreset>()
+            .Select(preset => preset.Normalize()).Where(preset => preset.Id != Guid.Empty && preset.Name.Length is > 0 and <= 60)
+            .DistinctBy(preset => preset.Id).DistinctBy(preset => preset.Name, StringComparer.OrdinalIgnoreCase).ToArray();
+        if (settings.OverviewMarketPresets.FirstOrDefault(preset => preset.Id == settings.ActiveOverviewMarketPreset) is { } active)
+            settings.ApplyOverviewMarketPreset(active);
+        else settings.ActiveOverviewMarketPreset = null;
         if (!Frames.All.Contains(settings.OverviewFrame)) settings.OverviewFrame = 60;
         if (settings.OverviewDrawerWidth is < 230 or > 1600) settings.OverviewDrawerWidth = 390;
         settings.OverviewColumnWidths = (settings.OverviewColumnWidths ?? [])

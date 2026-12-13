@@ -180,19 +180,23 @@ internal static class OverviewPresentationChecks
             await Layout(window);
             Check(grid.Items[0] == rows[0] && grid.Items[1] == rows[2] && grid.Items[2] == rows[1],
                 "reversing turnover sorts within both bookmark groups");
-            Press(BookmarkButton(FindRow(grid, rows[0])));
+            typeof(DataGrid).GetMethod("OnSorting", Instance)!.Invoke(grid, [new DataGridSortingEventArgs(grid.Columns[1])]);
+            scroll.ScrollToTop();
+            await Layout(window);
+            Press(BookmarkButton(FindRow(grid, rows[2])));
             Choose(panel, "Снять закладку");
             await Layout(window);
-            Check(grid.Items[0] == rows[2] && rows[0].Bookmark == null, "removing a prioritized bookmark moves only that market out of the group");
+            Check(grid.Items[0] == rows[0] && rows[2].Bookmark == null && grid.Items.IndexOf(rows[2]) > grid.Items.Count / 2 &&
+                scroll.VerticalOffset == 0, "removing a prioritized bookmark reorders the market without scrolling to its new location");
             Press(Field<Button>(panel, "priorityButton"));
             Choose(panel, "Без приоритета");
             await Layout(window);
             var restored = Settings.Deserialize(JsonSerializer.Serialize(settings));
-            var future = rows[2].Market with { Contract = new("usdm") };
-            Check(grid.Items.Count == all.Length && restored.OverviewBookmarks[rows[2].Market.Key] == BookmarkColor.Blue &&
+            var future = rows[0].Market with { Contract = new("usdm") };
+            Check(grid.Items.Count == all.Length && restored.OverviewBookmarks[rows[0].Market.Key] == BookmarkColor.Blue &&
                 !restored.OverviewBookmarks.ContainsKey(future.Key) &&
                 restored.OverviewBookmarkPriority == null && scroll.VerticalOffset == 0, "clearing priority retains separate exact-market bookmarks");
-            Check(grid.SelectedItem == rows[3] && selected == selectionCount && colibri == 0 && listingChanges == 2 && saved >= 7,
+            Check(grid.SelectedItem == rows[3] && selected == selectionCount && colibri == 0 && listingChanges == 3 && saved >= 7,
                 "bookmark and resize operations save presentation without selecting a chart, sending Colibri or invoking ticker sort");
         }
         finally { window.Close(); }

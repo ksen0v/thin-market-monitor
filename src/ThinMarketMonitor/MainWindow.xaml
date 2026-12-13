@@ -53,6 +53,8 @@
                         <Button x:Name="DrawerSwitch" Style="{StaticResource IconButton}" Width="28" Height="30"
                                 VerticalAlignment="Top" Margin="1,7" Click="ChangeDrawer"/>
                     </Border>
+                    <ContentControl x:Name="OverviewPresetsHost" DockPanel.Dock="Top" Margin="0,0,0,4"
+                                    HorizontalContentAlignment="Stretch" AutomationProperties.Name="Пресеты рынков обзора"/>
                     <ContentControl x:Name="OverviewSourcesHost" DockPanel.Dock="Top" Margin="0,0,0,3"
                                     HorizontalContentAlignment="Stretch" AutomationProperties.Name="Биржи обзора"/>
                     <Grid x:Name="OverviewBody" SizeChanged="OverviewBodySizeChanged">

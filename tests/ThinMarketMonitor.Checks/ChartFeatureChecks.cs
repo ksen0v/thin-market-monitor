@@ -805,14 +805,72 @@ internal static class ChartFeatureChecks
         Check(Rows().SetEquals([kuBtc, kuOnly]) && Selected() == kuBtc,
             "neutral spot restores the exact previously selected market without adding Binance");
 
+        catalogs[binanceFuture] = new([perpetual]);
+        var kuFuture = new MarketSource(Venue.KuCoin, Segment.Futures);
+        var kuContract = perpetual with { Venue = Venue.KuCoin, Symbol = "AKEUSDTM" };
+        var unique = kuContract with { Base = "ONLY", Symbol = "ONLYUSDTM" };
+        catalogs[kuFuture] = new([kuContract, unique]);
+        var presetBar = (OverviewPresetBar)((ContentControl)window.FindName("OverviewPresetsHost")).Content;
+        var actions = (StackPanel)presetBar.Children[0];
+        var tabs = (StackPanel)((ScrollViewer)presetBar.Children[1]).Content;
+        var dialog = (ContentControl)window.FindName("DialogHost");
+        Press((Button)actions.Children[0]);
+        EditSources(ku, 2);
+        EditSources(binanceFuture, 1);
+        SavePreset("Binance Futures");
+        Check(Rows().SetEquals([perpetual]), "a single-source preset shows only the chosen market");
+
+        Press((Button)actions.Children[0]);
+        EditSources(binanceFuture, 1);
+        EditSources(kuFuture, 1);
+        SavePreset("KuCoin без Binance");
+        Check(Rows().SetEquals([unique]), "a second preset combines KuCoin Futures with a Binance Futures listing exclusion");
+        Press((Button)tabs.Children[0]);
+        Check(Rows().SetEquals([perpetual]), "one click restores the first preset");
+        var firstPreset = (Button)tabs.Children[0];
+        firstPreset.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, Environment.TickCount, MouseButton.Left)
+            { RoutedEvent = Control.MouseDoubleClickEvent });
+        SavePreset("Фьючерсы Binance");
+        Press((Button)tabs.Children[1]);
+        Press((Button)actions.Children[1]);
+        EditSources(binanceFuture, 1);
+        SavePreset("KuCoin");
+        var reloaded = Settings.Deserialize(JsonSerializer.Serialize(settings));
+        Check(Rows().SetEquals([kuContract, unique]) && reloaded.OverviewMarketPresets.Select(item => item.Name)
+            .SequenceEqual(["Фьючерсы Binance", "KuCoin"]) && reloaded.ActiveOverviewMarketPreset == settings.ActiveOverviewMarketPreset &&
+            reloaded.EnabledOverviewSources().SequenceEqual([kuFuture]), "rename, edit, quick switching and active preset survive serialization");
+        Click(binance);
+        Check(settings.ActiveOverviewMarketPreset == null && settings.OverviewMarketPresets[1].Included.SequenceEqual([kuFuture]),
+            "manual toggles leave saved presets intact");
+        Press((Button)tabs.Children[1]);
+        Press((Button)actions.Children[2]);
+        Check(settings.OverviewMarketPresets.Length == 1 && settings.ActiveOverviewMarketPreset == null &&
+            Rows().SetEquals([kuContract, unique]), "deleting an active preset keeps the live filters");
+
         settings.OverviewSources = oldIncluded;
         settings.OverviewExcludedSources = oldExcluded;
+        settings.OverviewMarketPresets = [];
         catalogs.Clear();
         foreach (var entry in old) catalogs.Add(entry.Key, entry.Value);
         settings.OverviewChoice = null;
         Refresh();
 
         void Click(MarketSource source) => buttons[source].RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        static void Press(Button button) => button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        StackPanel Editor() => (StackPanel)((DockPanel)((Border)dialog.Content).Child).Children[1];
+        void EditSources(MarketSource source, int clicks)
+        {
+            var strip = (VenueSourceStrip)Editor().Children.OfType<ScrollViewer>().Single().Content;
+            var button = strip.Children.OfType<StackPanel>().SelectMany(pair => pair.Children.OfType<Button>())
+                .Single(item => Equals(item.Tag, source));
+            for (int i = 0; i < clicks; i++) Press(button);
+        }
+        void SavePreset(string name)
+        {
+            var editor = Editor();
+            editor.Children.OfType<TextBox>().Single().Text = name;
+            Press(editor.Children.OfType<Button>().Single());
+        }
         void Refresh() => typeof(MainWindow).GetMethod("RefreshOverview", Private)!.Invoke(window, null);
         HashSet<Market> Rows() => table.Items.OfType<OverviewPanel.Row>().Select(row => row.Market).ToHashSet();
         Market? Selected() => (table.SelectedItem as OverviewPanel.Row)?.Market;
