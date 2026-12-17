@@ -451,7 +451,8 @@ internal sealed partial class OverviewPanel : DockPanel, IDisposable
         if (rows.Length == 0)
             status.Text = noSources ? "Выберите биржу или пресет." : catalogPending == null ? "Нет инструментов по этим условиям" : settings.DebugMode ? catalogPending
                 : catalogUnavailable ? "Каталог недоступен" : "Загрузка инструментов…";
-        else status.Text = exclusionNotice ?? (settings.DebugMode ? catalogPending : null) ?? "";
+        else status.Text = exclusionNotice ?? (settings.DebugMode
+            ? catalogPending ?? (catalogDetails != null ? "Диагностика каталогов" : "") : "");
         status.Visibility = status.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
         UpdateStatusTip();
     }
