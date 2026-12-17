@@ -93,7 +93,6 @@ internal sealed partial class OverviewPanel : DockPanel, IDisposable
     private string? catalogDetails;
     private string? catalogPending;
     private string? exclusionNotice;
-    private string progress = "";
     private bool catalogUnavailable;
     private bool noSources;
     private string? spreadDetails;
@@ -101,8 +100,6 @@ internal sealed partial class OverviewPanel : DockPanel, IDisposable
     private bool shown;
     private bool loadedCatalog;
     private bool userSelecting;
-    private readonly CheckBox colibriSync = new() { Content = "Colibri", Margin = new Thickness(9, 0, 9, 7),
-        ToolTip = "Переключать выбранный стакан Colibri при выборе инструмента" };
     private OverviewColumn[] columns = [];
     public event Action<Market>? UserSelected;
 
@@ -117,14 +114,6 @@ internal sealed partial class OverviewPanel : DockPanel, IDisposable
         this.spreadTimeout = spreadTimeout ?? TimeSpan.FromSeconds(12);
         Background = Terminal.Brush("Surface");
         Margin = new Thickness(1, 0, 0, 0);
-        colibriSync.IsChecked = settings.ColibriOverviewSync;
-        colibriSync.Click += (_, _) =>
-        {
-            settings.ColibriOverviewSync = colibriSync.IsChecked == true;
-            changed();
-        };
-        SetDock(colibriSync, Dock.Top);
-        Children.Add(colibriSync);
         status.Margin = new Thickness(8, 4, 8, 5);
         status.FontSize = 11;
         status.Foreground = Terminal.Brush("Muted");
@@ -137,6 +126,7 @@ internal sealed partial class OverviewPanel : DockPanel, IDisposable
         table.CellStyle = Terminal.Style("OverviewCell");
         table.ColumnHeaderStyle = Terminal.Style("OverviewColumnHeader");
         ScrollViewer.SetHorizontalScrollBarVisibility(table, ScrollBarVisibility.Auto);
+        ScrollViewer.SetVerticalScrollBarVisibility(table, ScrollBarVisibility.Hidden);
         ScrollViewer.SetCanContentScroll(table, true);
         VirtualizingPanel.SetScrollUnit(table, ScrollUnit.Item);
         table.ItemsSource = view;
@@ -172,19 +162,12 @@ internal sealed partial class OverviewPanel : DockPanel, IDisposable
             FitAutomaticColumns();
         };
         UpdateColumns();
-        UpdateIntegration();
     }
 
     private void MarkUserSelection()
     {
         userSelecting = true;
         Dispatcher.BeginInvoke(DispatcherPriority.Input, new Action(() => userSelecting = false));
-    }
-
-    public void UpdateIntegration()
-    {
-        colibriSync.Visibility = settings.ColibriEnabled ? Visibility.Visible : Visibility.Collapsed;
-        colibriSync.IsChecked = settings.ColibriOverviewSync;
     }
 
     public void UpdateColumns()
@@ -404,7 +387,6 @@ internal sealed partial class OverviewPanel : DockPanel, IDisposable
     {
         Cancel();
         if (!shown || rows.Length == 0) return;
-        ReportProgress($"{rows.Length:N0} инструментов");
         if (columns.Length == 0) return;
         var run = new CancellationTokenSource();
         worker = run;
@@ -466,18 +448,12 @@ internal sealed partial class OverviewPanel : DockPanel, IDisposable
 
     internal void UpdateDiagnostics()
     {
-        status.Visibility = settings.DebugMode || rows.Length == 0 || exclusionNotice != null ? Visibility.Visible : Visibility.Collapsed;
         if (rows.Length == 0)
-            status.Text = noSources ? "Включите биржу над графиком." : catalogPending == null ? "Нет инструментов по этим условиям" : settings.DebugMode ? catalogPending
+            status.Text = noSources ? "Выберите биржу или пресет." : catalogPending == null ? "Нет инструментов по этим условиям" : settings.DebugMode ? catalogPending
                 : catalogUnavailable ? "Каталог недоступен" : "Загрузка инструментов…";
-        else status.Text = settings.DebugMode ? progress : exclusionNotice ?? progress;
+        else status.Text = exclusionNotice ?? (settings.DebugMode ? catalogPending : null) ?? "";
+        status.Visibility = status.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
         UpdateStatusTip();
-    }
-
-    private void ReportProgress(string caption)
-    {
-        progress = caption;
-        if (settings.DebugMode || exclusionNotice == null) status.Text = caption;
     }
 
     private void UpdateStatusTip() => status.ToolTip = !settings.DebugMode ? null : catalogDetails == null ? spreadDetails :
@@ -541,7 +517,6 @@ internal sealed partial class OverviewPanel : DockPanel, IDisposable
                 if (done % 12 == 0 || done == entries.Length)
                 {
                     if (done == 12 || done % 240 == 0 || done == entries.Length) QueueColumnFit();
-                    ReportProgress(done == entries.Length ? $"{done:N0} инструментов" : $"{done:N0} / {entries.Length:N0}");
                     if (settings.OverviewSort >= 0 && !SortingSpread) RefreshSort();
                 }
                 if (done % 24 == 0) await Task.Yield();
@@ -648,7 +623,6 @@ internal sealed partial class OverviewPanel : DockPanel, IDisposable
         public Market Market { get; } = market;
         public string Ticker => Market.Ticker;
         public string SourceLabel => Market.Source.Label;
-        public string SegmentLabel => Market.Source.Segment.ToString();
         public ImageSource VenueLogo => Terminal.VenueLogoSource(Market.Venue);
         public BookmarkColor? Bookmark { get; private set; } = bookmark;
         public Brush? BookmarkFill => Bookmark is { } color ? ColorBrush(color) : null;

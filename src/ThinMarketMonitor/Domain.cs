@@ -131,6 +131,7 @@ internal sealed class Settings
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public Dictionary<string, PlayerLadderSettings>? PlayerLadders { get; set; }
     public bool OverviewDrawer { get; set; } = true;
+    public bool OverviewVenuesVisible { get; set; } = true;
     public double OverviewDrawerWidth { get; set; } = 390;
     public MarketSource OverviewSource { get; set; } = new(Venue.KuCoin);
     public MarketSource[]? OverviewSources { get; set; }

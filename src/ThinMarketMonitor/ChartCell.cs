@@ -112,8 +112,11 @@ internal sealed partial class ChartCell : Border
         blacklist.Click += (_, _) => { if (market != null) BlacklistRequested?.Invoke(market); };
         actions.Children.Add(blacklist);
         pin.Margin = clear.Margin = new Thickness(2, 0, 0, 0);
-        if (number > 0) actions.Children.Add(pin);
-        actions.Children.Add(clear);
+        if (number > 0)
+        {
+            actions.Children.Add(pin);
+            actions.Children.Add(clear);
+        }
         DockPanel.SetDock(actions, Dock.Right);
         header.Children.Add(actions);
         DockPanel.SetDock(signalIcon, Dock.Left);
@@ -136,7 +139,7 @@ internal sealed partial class ChartCell : Border
         chartViewport = new ScrollViewer
         {
             Content = chartSurface, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
-            VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Focusable = false
+            VerticalScrollBarVisibility = number == 0 ? ScrollBarVisibility.Hidden : ScrollBarVisibility.Auto, Focusable = false
         };
         chartBody.Children.Add(chartViewport);
         layout.Children.Add(chartBody);

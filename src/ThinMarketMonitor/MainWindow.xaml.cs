@@ -29,6 +29,8 @@ public partial class MainWindow : Window, IDisposable
     private readonly ChartCell[] cells = new ChartCell[9];
     private readonly ChartCell overviewChart;
     private readonly OverviewPanel overviewPanel;
+    private readonly VenueSourceStrip overviewSources;
+    private readonly OverviewPresetBar overviewPresets;
     private readonly DispatcherTimer timer = new() { Interval = TimeSpan.FromSeconds(1) };
     private IReadOnlyList<Market> markets = [];
     private IReadOnlyList<Market> candidates = [];
@@ -86,9 +88,6 @@ public partial class MainWindow : Window, IDisposable
             BlockDensityCoin, market => colibri.Open(market), DensitySettingsChanged);
         DensityHost.Content = densityPanel;
         var chartFeatures = new ChartFeatures(settings, api, source => catalogs.GetValueOrDefault(source), Save);
-        var mark = Terminal.Icon("candles");
-        System.Windows.Documents.TextElement.SetForeground(mark, Terminal.Brush("Accent"));
-        BrandMark.Child = mark;
         SignalListingsButton.Content = Terminal.LabelWithIcon("listings", "Листинги", 5);
         foreach (var (button, icon, accessKey) in new[]
         {
@@ -125,13 +124,7 @@ public partial class MainWindow : Window, IDisposable
         overviewChart.PreviewMouseDown += (_, _) => activeCell = overviewChart;
         BindFullscreenMouse(overviewChart);
         overviewChart.GotKeyboardFocus += (_, _) => activeCell = overviewChart;
-        overviewPanel = new OverviewPanel(api, settings, () =>
-        {
-            colibri.Configure();
-            colibri.CancelPending();
-            RefreshOverview();
-            Save();
-        }, selected =>
+        overviewPanel = new OverviewPanel(api, settings, Save, selected =>
         {
             overviewChart.Assign(selected, pinned: false);
             activeCell = overviewChart;
@@ -140,9 +133,10 @@ public partial class MainWindow : Window, IDisposable
         overviewPanel.UserSelected += market => colibri.Open(market, automatic: true);
         OverviewDrawerHost.Content = overviewPanel;
         OverviewChartHost.Content = overviewChart;
-        OverviewSourcesHost.Content = new VenueSourceStrip("Источник обзора",
+        overviewSources = new VenueSourceStrip("Источник обзора",
             settings.OverviewSourceRule, settings.CycleOverviewSource, OverviewSourcesChanged);
-        OverviewPresetsHost.Content = new OverviewPresetBar(settings, ShowDialog, CloseDialog, OverviewSourcesChanged, Save);
+        OverviewSourcesHost.Content = overviewSources;
+        overviewPresets = new OverviewPresetBar(overviewSources, settings, ShowDialog, CloseDialog, OverviewSourcesChanged, Save);
         OverviewDivider.AddHandler(KeyDownEvent, new KeyEventHandler(OverviewDividerKeyDown), handledEventsToo: true);
         order = cells.Max(cell => cell.Order);
 
@@ -413,7 +407,7 @@ public partial class MainWindow : Window, IDisposable
     private void OverviewSourcesChanged()
     {
         colibri.CancelPending();
-        if (OverviewPresetsHost.Content is OverviewPresetBar presets) presets.RefreshSelection();
+        overviewPresets.RefreshSelection();
         RefreshOverview();
         Save();
         if (CatalogsToRetry().Length > 0) nextRetry = DateTimeOffset.MinValue;
@@ -430,7 +424,9 @@ public partial class MainWindow : Window, IDisposable
         GridSwitch.Visibility = SignalListingsButton.Visibility = GridSpace.Visibility;
         RefreshPriceAlertButtons();
         UpdateNavigation();
-        if (overview && OverviewSourcesHost.Content is VenueSourceStrip sources) sources.Refresh();
+        OverviewSourcesSwitch.Visibility = DrawerSwitch.Visibility = OverviewSpace.Visibility;
+        if (overview) overviewSources.Refresh();
+        UpdateOverviewSourcesVisibility();
         DrawerSwitch.Content = Terminal.Icon(settings.OverviewDrawer ? "drawer-open" : "drawer-closed");
         DrawerSwitch.Foreground = Terminal.Brush(settings.OverviewDrawer ? "Accent" : "Muted");
         string drawerLabel = settings.OverviewDrawer ? "Скрыть инструменты" : "Показать инструменты";
@@ -465,6 +461,24 @@ public partial class MainWindow : Window, IDisposable
     private void OverviewBodySizeChanged(object sender, SizeChangedEventArgs e)
     {
         if (e.WidthChanged) UpdateOverviewDrawerWidth();
+    }
+
+    private void ChangeOverviewSources(object sender, RoutedEventArgs e)
+    {
+        settings.OverviewVenuesVisible = !settings.OverviewVenuesVisible;
+        UpdateOverviewSourcesVisibility();
+        Save();
+    }
+
+    private void UpdateOverviewSourcesVisibility()
+    {
+        bool visible = settings.OverviewVenuesVisible;
+        overviewSources.ShowVenues(visible);
+        OverviewSourcesSwitch.Content = Terminal.Icon("listings");
+        OverviewSourcesSwitch.Foreground = Terminal.Brush(visible ? "Accent" : "Muted");
+        string label = visible ? "Скрыть выбор бирж" : "Показать выбор бирж";
+        OverviewSourcesSwitch.ToolTip = label;
+        System.Windows.Automation.AutomationProperties.SetName(OverviewSourcesSwitch, label);
     }
 
     private void UpdateOverviewDrawerWidth()
@@ -989,7 +1003,6 @@ public partial class MainWindow : Window, IDisposable
         colibri.Configure();
         foreach (var cell in cells) cell.SetColibriEnabled(settings.ColibriEnabled);
         densityPanel.SetColibriEnabled(settings.ColibriEnabled);
-        overviewPanel.UpdateIntegration();
         RefreshPriceAlertButtons();
         notifications.SettingsChanged();
         ShowIntegrationStatus();

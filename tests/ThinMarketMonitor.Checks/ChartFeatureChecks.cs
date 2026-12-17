@@ -810,31 +810,33 @@ internal static class ChartFeatureChecks
         var kuContract = perpetual with { Venue = Venue.KuCoin, Symbol = "AKEUSDTM" };
         var unique = kuContract with { Base = "ONLY", Symbol = "ONLYUSDTM" };
         catalogs[kuFuture] = new([kuContract, unique]);
-        var presetBar = (OverviewPresetBar)((ContentControl)window.FindName("OverviewPresetsHost")).Content;
-        var actions = (StackPanel)presetBar.Children[0];
-        var tabs = (StackPanel)((ScrollViewer)presetBar.Children[1]).Content;
+        var add = bar.Children.OfType<Button>().Single();
+        Button PresetAction(int preset, int action = 0) =>
+            (Button)((StackPanel)bar.Children.OfType<Border>().ElementAt(preset).Child).Children[action];
         var dialog = (ContentControl)window.FindName("DialogHost");
-        Press((Button)actions.Children[0]);
+        Press(add);
         EditSources(ku, 2);
         EditSources(binanceFuture, 1);
         SavePreset("Binance Futures");
         Check(Rows().SetEquals([perpetual]), "a single-source preset shows only the chosen market");
 
-        Press((Button)actions.Children[0]);
+        Press(add);
         EditSources(binanceFuture, 1);
         EditSources(kuFuture, 1);
         SavePreset("KuCoin без Binance");
         Check(Rows().SetEquals([unique]), "a second preset combines KuCoin Futures with a Binance Futures listing exclusion");
-        Press((Button)tabs.Children[0]);
+        Press(PresetAction(0));
         Check(Rows().SetEquals([perpetual]), "one click restores the first preset");
-        var firstPreset = (Button)tabs.Children[0];
+        var firstPreset = PresetAction(0);
         firstPreset.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, Environment.TickCount, MouseButton.Left)
             { RoutedEvent = Control.MouseDoubleClickEvent });
         SavePreset("Фьючерсы Binance");
-        Press((Button)tabs.Children[1]);
-        Press((Button)actions.Children[1]);
+        Press(PresetAction(1, 1));
+        Check(settings.ActiveOverviewMarketPreset == settings.OverviewMarketPresets[0].Id,
+            "editing an inactive preset does not select it");
         EditSources(binanceFuture, 1);
         SavePreset("KuCoin");
+        Press(PresetAction(1));
         var reloaded = Settings.Deserialize(JsonSerializer.Serialize(settings));
         Check(Rows().SetEquals([kuContract, unique]) && reloaded.OverviewMarketPresets.Select(item => item.Name)
             .SequenceEqual(["Фьючерсы Binance", "KuCoin"]) && reloaded.ActiveOverviewMarketPreset == settings.ActiveOverviewMarketPreset &&
@@ -842,8 +844,8 @@ internal static class ChartFeatureChecks
         Click(binance);
         Check(settings.ActiveOverviewMarketPreset == null && settings.OverviewMarketPresets[1].Included.SequenceEqual([kuFuture]),
             "manual toggles leave saved presets intact");
-        Press((Button)tabs.Children[1]);
-        Press((Button)actions.Children[2]);
+        Press(PresetAction(1));
+        Press(PresetAction(1, 2));
         Check(settings.OverviewMarketPresets.Length == 1 && settings.ActiveOverviewMarketPreset == null &&
             Rows().SetEquals([kuContract, unique]), "deleting an active preset keeps the live filters");
 

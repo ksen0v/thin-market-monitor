@@ -8,6 +8,7 @@ internal sealed class VenueSourceStrip : WrapPanel
 {
     private readonly Func<MarketSource, ListingRule> rule;
     private readonly Dictionary<MarketSource, Button> buttons = [];
+    private readonly List<StackPanel> venueGroups = [];
 
     public VenueSourceStrip(string scope, Func<MarketSource, ListingRule> rule, Action<MarketSource> cycle, Action changed)
     {
@@ -47,9 +48,15 @@ internal sealed class VenueSourceStrip : WrapPanel
                 buttons.Add(source, button);
                 pair.Children.Add(button);
             }
+            venueGroups.Add(pair);
             Children.Add(pair);
         }
         Refresh();
+    }
+
+    internal void ShowVenues(bool visible)
+    {
+        foreach (var group in venueGroups) group.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
     }
 
     internal void Refresh()

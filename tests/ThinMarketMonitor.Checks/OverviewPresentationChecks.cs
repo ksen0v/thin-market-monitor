@@ -218,7 +218,12 @@ internal static class OverviewPresentationChecks
             var drawer = (ColumnDefinition)window.FindName("OverviewDrawerColumn");
             var divider = (GridSplitter)window.FindName("OverviewDivider");
             var chart = (ContentControl)window.FindName("OverviewChartHost");
-            Drag(divider, -145);
+            divider.RaiseEvent(new DragStartedEventArgs(0, 0) { RoutedEvent = Thumb.DragStartedEvent });
+            divider.RaiseEvent(new DragDeltaEventArgs(-145, 0) { RoutedEvent = Thumb.DragDeltaEvent });
+            await Layout(window);
+            Check(drawer.ActualWidth > 510 && settings.OverviewDrawerWidth == 390,
+                "dragging changes the drawer immediately and saves only when released");
+            divider.RaiseEvent(new DragCompletedEventArgs(-145, 0, false) { RoutedEvent = Thumb.DragCompletedEvent });
             await Layout(window);
             double preferred = settings.OverviewDrawerWidth;
             Check(preferred > 510 && Math.Abs(drawer.ActualWidth - preferred) < 1.1,
@@ -237,6 +242,14 @@ internal static class OverviewPresentationChecks
             await Layout(window);
             Check(Math.Abs(drawer.ActualWidth - preferred) < 1.1 && Settings.Deserialize(JsonSerializer.Serialize(settings)).OverviewDrawerWidth == preferred,
                 "reopening and deserializing restore the preferred width");
+            var sourceToggle = (Button)window.FindName("OverviewSourcesSwitch");
+            var sourceStrip = (VenueSourceStrip)((ContentControl)window.FindName("OverviewSourcesHost")).Content;
+            sourceToggle.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            await Layout(window);
+            Check(sourceStrip.Children.OfType<StackPanel>().All(group => group.Visibility == Visibility.Collapsed) &&
+                sourceStrip.Children.OfType<Button>().Single().IsVisible && settings.EnabledOverviewSources().SequenceEqual([kraken]) &&
+                !Settings.Deserialize(JsonSerializer.Serialize(settings)).OverviewVenuesVisible,
+                "hiding venue choices preserves active sources and keeps preset actions accessible");
 
             ((Button)window.FindName("SettingsButton")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             var dialog = Field<SettingsPanel>(window, "settingsPanel");
@@ -436,7 +449,7 @@ internal static class OverviewPresentationChecks
     }
 
     private static T Field<T>(object owner, string name) => (T)owner.GetType().GetField(name, Instance)!.GetValue(owner)!;
-    private static IEnumerable<DependencyObject> Descendants(DependencyObject node)
+    internal static IEnumerable<DependencyObject> Descendants(DependencyObject node)
     {
         for (int i = 0; i < VisualTreeHelper.GetChildrenCount(node); i++)
         {

@@ -398,8 +398,6 @@
                         AutomationProperties.Name="{Binding BookmarkHint}"/>
                 <Image DockPanel.Dock="Left" Source="{Binding VenueLogo}" Width="13" Height="13" Margin="0,0,5,0"
                        ToolTip="{Binding SourceLabel}" AutomationProperties.Name="{Binding SourceLabel}"/>
-                <TextBlock DockPanel.Dock="Right" Text="{Binding SegmentLabel}" Foreground="{StaticResource Muted}" FontSize="10"
-                           Margin="6,0,0,0" ToolTip="{Binding SourceLabel}" VerticalAlignment="Center"/>
                 <TextBlock Text="{Binding Ticker}" ToolTip="{Binding Market.Label}" TextTrimming="CharacterEllipsis"
                            FontWeight="SemiBold" VerticalAlignment="Center"/>
             </DockPanel>

@@ -233,7 +233,6 @@ internal static class ColibriChecks
             Ensure(server.Writes.Last() == "BTCUSDT", "signal cell button reaches the actual market");
             var panel = (OverviewPanel)typeof(MainWindow).GetField("overviewPanel", flags)!.GetValue(window)!;
             var grid = (DataGrid)typeof(OverviewPanel).GetField("table", flags)!.GetValue(panel)!;
-            var sync = (CheckBox)typeof(OverviewPanel).GetField("colibriSync", flags)!.GetValue(panel)!;
             int events = 0;
             panel.UserSelected += _ => events++;
             panel.SetSource([Btc, Eth], visible: false);
@@ -266,9 +265,11 @@ internal static class ColibriChecks
             await Until(() => server.CompletedWrites.Count == initial + 4);
             CheckWeexWrite(server, "AMDUSDT");
 
+            var sync = SyncControl(OpenIntegrations());
             sync.IsChecked = false;
             sync.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
             Ensure(!settings.ColibriOverviewSync, "overview toggle persists its setting");
+            typeof(MainWindow).GetMethod("CloseDialog", flags)!.Invoke(window, null);
 
             var densityPanel = (DensityPanel)typeof(MainWindow).GetField("densityPanel", flags)!.GetValue(window)!;
             ((Button)window.FindName("DensityButton")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
@@ -289,16 +290,25 @@ internal static class ColibriChecks
             await Until(() => server.CompletedWrites.Count == initial + 6);
             CheckWeexWrite(server, "HYUNDAIUSDT");
 
-            ((Button)window.FindName("SettingsButton")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-            window.UpdateLayout();
-            var options = (SettingsPanel)typeof(MainWindow).GetField("settingsPanel", flags)!.GetValue(window)!;
-            typeof(SettingsPanel).GetMethod("SelectPage", flags)!.Invoke(options, [6]);
-            window.UpdateLayout();
+            var options = OpenIntegrations();
             Ensure(options.ActualHeight > 0, "integration settings render");
-            settings.ColibriEnabled = false;
-            typeof(MainWindow).GetMethod("UpdateIntegration", flags)!.Invoke(window, null);
-            Ensure(open.Visibility == Visibility.Collapsed && sync.Visibility == Visibility.Collapsed &&
+            var enable = OverviewPresentationChecks.Descendants(options).OfType<CheckBox>()
+                .Single(box => Equals(box.Content, "Включить интеграцию"));
+            enable.IsChecked = false;
+            enable.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Ensure(open.Visibility == Visibility.Collapsed && !SyncControl(options).IsEnabled &&
                 latestAlert.Visibility == Visibility.Collapsed && !densityOpen.IsVisible, "disabling integration updates all terminal controls");
+            SettingsPanel OpenIntegrations()
+            {
+                ((Button)window.FindName("SettingsButton")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                window.UpdateLayout();
+                var options = (SettingsPanel)typeof(MainWindow).GetField("settingsPanel", flags)!.GetValue(window)!;
+                typeof(SettingsPanel).GetMethod("SelectPage", flags)!.Invoke(options, [6]);
+                window.UpdateLayout();
+                return options;
+            }
+            static CheckBox SyncControl(SettingsPanel options) => OverviewPresentationChecks.Descendants(options).OfType<CheckBox>()
+                .Single(box => box.Content is string title && title.StartsWith("Связывать выбор", StringComparison.Ordinal));
             window.Close();
             await SpreadChecks.Ui();
             await OverviewSpreadChecks.Run();

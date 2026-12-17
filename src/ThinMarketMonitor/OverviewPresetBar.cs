@@ -5,62 +5,39 @@ using System.Windows.Input;
 
 namespace ThinMarketMonitor;
 
-internal sealed class OverviewPresetBar : DockPanel
+internal sealed class OverviewPresetBar
 {
+    private readonly Panel strip;
     private readonly Settings settings;
     private readonly Action<FrameworkElement> showDialog;
     private readonly Action closeDialog, sourcesChanged, save;
-    private readonly StackPanel tabs = new() { Orientation = Orientation.Horizontal };
-    private readonly Button edit, remove;
-    private OverviewMarketPreset? Active => settings.OverviewMarketPresets
-        .FirstOrDefault(preset => preset.Id == settings.ActiveOverviewMarketPreset);
+    private readonly Dictionary<Guid, (Border Frame, Button Select)> tabs = [];
 
-    internal OverviewPresetBar(Settings settings, Action<FrameworkElement> showDialog, Action closeDialog,
+    internal OverviewPresetBar(Panel strip, Settings settings, Action<FrameworkElement> showDialog, Action closeDialog,
         Action sourcesChanged, Action save)
     {
+        this.strip = strip;
         this.settings = settings;
         this.showDialog = showDialog;
         this.closeDialog = closeDialog;
         this.sourcesChanged = sourcesChanged;
         this.save = save;
 
-        var actions = new StackPanel { Orientation = Orientation.Horizontal };
-        SetDock(actions, Dock.Right);
-        Children.Add(actions);
-        AddAction("Новый пресет", () => Edit());
-        edit = AddAction("Изменить пресет", () => { if (Active is { } preset) Edit(preset); });
-        remove = Terminal.IconButton("close", "Удалить активный пресет");
-        remove.Width = 26;
-        remove.Click += (_, _) =>
-        {
-            if (Active is not { } preset) return;
-            settings.OverviewMarketPresets = settings.OverviewMarketPresets.Where(item => item.Id != preset.Id).ToArray();
-            settings.ActiveOverviewMarketPreset = null;
-            Rebuild();
-            save();
-        };
-        actions.Children.Add(remove);
-        Children.Add(new ScrollViewer { Content = tabs, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
-            VerticalScrollBarVisibility = ScrollBarVisibility.Disabled });
+        var add = Terminal.IconButton("plus", "Новый пресет");
+        add.Width = add.Height = 25;
+        add.Margin = new Thickness(6, 0, 4, 3);
+        add.Click += (_, _) => Edit();
+        strip.Children.Add(add);
         Rebuild();
-
-        Button AddAction(string label, Action click)
-        {
-            var button = new Button { Content = label, MinHeight = 25, FontSize = 11, Margin = new Thickness(4, 0, 0, 0) };
-            button.Click += (_, _) => click();
-            actions.Children.Add(button);
-            return button;
-        }
     }
 
     internal void RefreshSelection()
     {
-        edit.IsEnabled = remove.IsEnabled = Active != null;
-        foreach (var button in tabs.Children.OfType<Button>())
+        foreach (var (id, (frame, button)) in tabs)
         {
-            bool active = button.Tag is Guid id && id == settings.ActiveOverviewMarketPreset;
-            button.Background = Terminal.Brush(active ? "AccentSurface" : "Surface");
-            button.BorderBrush = Terminal.Brush(active ? "Accent" : "Outline");
+            bool active = id == settings.ActiveOverviewMarketPreset;
+            frame.Background = Terminal.Brush(active ? "AccentSurface" : "Surface");
+            frame.BorderBrush = Terminal.Brush(active ? "Accent" : "Outline");
             button.Foreground = Terminal.Brush(active ? "Accent" : "Text");
             AutomationProperties.SetItemStatus(button, active ? "Активный пресет" : "");
         }
@@ -68,11 +45,14 @@ internal sealed class OverviewPresetBar : DockPanel
 
     private void Rebuild()
     {
-        tabs.Children.Clear();
+        foreach (var (frame, _) in tabs.Values) strip.Children.Remove(frame);
+        tabs.Clear();
         foreach (var preset in settings.OverviewMarketPresets)
         {
-            var button = new Button { Content = preset.Name, Tag = preset.Id, MinHeight = 25, FontSize = 11,
-                Margin = new Thickness(0, 0, 4, 0), ToolTip = "Двойной щелчок для переименования" };
+            var button = new Button { Content = new TextBlock { Text = preset.Name, TextTrimming = TextTrimming.CharacterEllipsis },
+                Style = Terminal.Style("IconButton"), MaxWidth = 210, FontSize = 11, Padding = new Thickness(6, 0, 6, 0),
+                ToolTip = $"{preset.Name} · двойной щелчок для переименования" };
+            AutomationProperties.SetName(button, preset.Name);
             button.Click += (_, _) =>
             {
                 if (settings.ActiveOverviewMarketPreset == preset.Id) return;
@@ -86,7 +66,27 @@ internal sealed class OverviewPresetBar : DockPanel
                 e.Handled = true;
                 Edit(preset, nameOnly: true);
             };
-            tabs.Children.Add(button);
+            var edit = Terminal.IconButton("gear", $"Изменить пресет «{preset.Name}»");
+            var remove = Terminal.IconButton("close", $"Удалить пресет «{preset.Name}»");
+            edit.Width = remove.Width = 24;
+            edit.Click += (_, _) => Edit(preset);
+            remove.Click += (_, _) =>
+            {
+                settings.OverviewMarketPresets = settings.OverviewMarketPresets.Where(item => item.Id != preset.Id).ToArray();
+                if (settings.ActiveOverviewMarketPreset == preset.Id) settings.ActiveOverviewMarketPreset = null;
+                Rebuild();
+                save();
+            };
+            var actions = new StackPanel { Orientation = Orientation.Horizontal };
+            actions.Children.Add(button);
+            actions.Children.Add(edit);
+            actions.Children.Add(remove);
+            var frame = Terminal.Rule(new Thickness(1));
+            frame.Height = 25;
+            frame.Margin = new Thickness(0, 0, 4, 3);
+            frame.Child = actions;
+            tabs.Add(preset.Id, (frame, button));
+            strip.Children.Add(frame);
         }
         RefreshSelection();
     }
@@ -101,7 +101,7 @@ internal sealed class OverviewPresetBar : DockPanel
         var layout = new DockPanel();
         var header = Terminal.DialogHeader(nameOnly ? "Переименовать пресет" : existing == null ? "Новый пресет" : "Изменить пресет",
             "Закрыть пресет", closeDialog);
-        SetDock(header, Dock.Top);
+        DockPanel.SetDock(header, Dock.Top);
         layout.Children.Add(header);
         shell.Child = layout;
         var fields = new StackPanel { Margin = new Thickness(16, 0, 16, 12) };
