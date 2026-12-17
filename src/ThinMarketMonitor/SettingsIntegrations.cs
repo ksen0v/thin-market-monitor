@@ -28,7 +28,8 @@ internal sealed partial class SettingsPanel
         overviewSync.Click += (_, _) =>
         {
             settings.ColibriOverviewSync = overviewSync.IsChecked == true;
-            changed(false);
+            colibri.Configure();
+            savePreferences();
         };
         panel.Children.Add(enabled);
         panel.Children.Add(overviewSync);

@@ -268,7 +268,8 @@ internal static class ColibriChecks
             var sync = SyncControl(OpenIntegrations());
             sync.IsChecked = false;
             sync.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
-            Ensure(!settings.ColibriOverviewSync, "overview toggle persists its setting");
+            Ensure(!settings.ColibriOverviewSync && !(bool)typeof(MainWindow).GetField("loading", flags)!.GetValue(window)!,
+                "the overview sync toggle saves without reloading market catalogs");
             typeof(MainWindow).GetMethod("CloseDialog", flags)!.Invoke(window, null);
 
             var densityPanel = (DensityPanel)typeof(MainWindow).GetField("densityPanel", flags)!.GetValue(window)!;
