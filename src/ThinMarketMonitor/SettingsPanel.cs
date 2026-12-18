@@ -237,6 +237,10 @@ internal sealed partial class SettingsPanel : Border, IDisposable
     {
         var panel = new StackPanel();
         panel.Children.Add(Terminal.Heading("Интерфейс"));
+        var studio = new CheckBox { Content = "Рабочие пространства (Workspace)", IsChecked = settings.StudioMode, Margin = new Thickness(0, 8, 0, 4) };
+        studio.Click += (_, _) => { settings.StudioMode = studio.IsChecked == true; saveDiagnostics(); };
+        panel.Children.Add(studio);
+        panel.Children.Add(Terminal.Copy("Выключите для стандартного режима. Переключение при закрытии настроек."));
         var mode = new CheckBox { Content = "Режим диагностики", IsChecked = settings.DebugMode, Margin = new Thickness(0, 5, 0, 8) };
         AutomationProperties.SetName(mode, "Режим диагностики");
         mode.Click += (_, _) =>

@@ -59,6 +59,7 @@
                 </DockPanel>
             </Grid>
         </DockPanel>
+        <DockPanel x:Name="StudioHost" Visibility="Collapsed" Background="{StaticResource Plot}"/>
         <ContentControl x:Name="FullChart" Visibility="Collapsed" Focusable="False"
                         HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch"/>
         <Grid x:Name="Overlay" Background="{StaticResource Shade}" Visibility="Collapsed" FocusManager.IsFocusScope="True"

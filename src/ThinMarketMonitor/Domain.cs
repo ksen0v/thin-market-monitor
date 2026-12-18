@@ -62,7 +62,7 @@ internal record Trade(string Symbol, long Time, double Price, double Size = 0, s
 internal record Threshold(int Seconds, bool Enabled, double Percent);
 internal record VolumeRule(int Seconds, bool Enabled, double Usd);
 internal enum SignalModule { Price, Volume }
-internal enum SignalTone { System, Bell, Double, Soft }
+internal enum SignalTone { System, Bell, Double, Soft, Rise, Fall, Pulse, Glass, Bass, Trio }
 internal record Signal(Market Market, long Time, int Seconds, double Value, SignalModule Module = SignalModule.Price,
     double? CurrentTurnover = null, double? AverageTurnover = null, int? ReferenceSeconds = null, double? LastPrice = null);
 internal record ChartGesture(Key Key, MouseButton? Mouse = null)
@@ -115,6 +115,9 @@ internal sealed class Settings
     internal static readonly Threshold[] Defaults = [new(15, true, 4), new(60, true, 5), new(300, true, 12), new(900, true, 20)];
     internal static readonly Threshold[] DefaultVolumeGrowth = [new(15, true, 100), new(60, true, 100), new(300, true, 100), new(900, true, 100)];
     public int SchemaVersion { get; set; } = DefaultChartVolumeVersion;
+    public bool StudioMode { get; set; }
+    public List<Desk> Desks { get; set; } = [new()];
+    public int DeskIndex { get; set; }
     public bool DebugMode { get; set; }
     public Dictionary<Venue, ListingRule> Rules { get; set; } = new() { [Venue.KuCoin] = ListingRule.Require };
     public Dictionary<Venue, ListingRule> FuturesRules { get; set; } = [];

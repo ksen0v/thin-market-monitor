@@ -125,7 +125,7 @@ public partial class MainWindow
 
     private void UpdatePriceAlertLines()
     {
-        foreach (var cell in cells.Append(overviewChart))
+        foreach (var cell in cells.Append(overviewChart).Concat(studio?.Charts ?? []))
             cell.Plot.SetPriceAlertLevels(cell.Instrument is { } market ? AlertLevels(market) : []);
     }
 

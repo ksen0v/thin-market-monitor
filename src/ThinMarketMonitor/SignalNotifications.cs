@@ -9,7 +9,7 @@ using System.Windows.Threading;
 namespace ThinMarketMonitor;
 
 internal sealed record SignalNotice(string Ticker, string Kind, string Details, string Speech, long Time, SignalModule? Module,
-    Market? AlertMarket = null)
+    Market? AlertMarket = null, TileOptions? Movement = null)
 {
     private static readonly CultureInfo Russian = CultureInfo.GetCultureInfo("ru-RU");
     public string Title => $"{Ticker} · {Kind}";
@@ -105,6 +105,14 @@ internal sealed class SignalNotifications : IDisposable
         Publish(SignalNotice.From(signal, settings.SpeechFor(signal.Module)));
     }
 
+    internal void PublishMovement(Signal signal, TileOptions options, string turnover)
+    {
+        if (disposed || !Fresh(signal.Time, Now)) return;
+        var card = SignalNotice.From(signal);
+        Publish(card with { AlertMarket = signal.Market, Movement = options,
+            Details = $"{DateTimeOffset.FromUnixTimeMilliseconds(signal.Time).ToLocalTime():HH:mm:ss} · 24 ч {turnover} $\n{card.Details}" });
+    }
+
     public void PublishDensity(DensityLevel level)
     {
         if (disposed || !Fresh(level.Seen, Now) || !(settings.Densities.Popup || settings.Densities.Sound)) return;
@@ -165,11 +173,11 @@ internal sealed class SignalNotifications : IDisposable
 
     private long Now => clock.GetUtcNow().ToUnixTimeMilliseconds();
     private static bool Fresh(long time, long now) => time >= now - MaximumAge && time <= now + 3000;
-    private bool PopupEnabled(SignalNotice notice) => notice.AlertMarket != null ? settings.PriceAlertPopup :
+    private bool PopupEnabled(SignalNotice notice) => notice.Movement is { } tile ? tile.Popup : notice.AlertMarket != null ? settings.PriceAlertPopup :
         notice.Module == null ? settings.Densities.Popup : settings.SignalPopup;
-    private bool SoundEnabled(SignalNotice notice) => notice.AlertMarket != null ? settings.PriceAlertSound :
+    private bool SoundEnabled(SignalNotice notice) => notice.Movement is { } tile ? tile.Sound : notice.AlertMarket != null ? settings.PriceAlertSound :
         notice.Module == null ? settings.Densities.Sound : settings.SignalSound;
-    private bool VoiceEnabled(SignalNotice notice) => notice.Module != null && settings.SignalVoice;
+    private bool VoiceEnabled(SignalNotice notice) => notice.Movement == null && notice.Module != null && settings.SignalVoice;
 
     private static void Enqueue(Queue<SignalNotice> queue, SignalNotice notice)
     {
@@ -218,7 +226,9 @@ internal sealed class SignalNotifications : IDisposable
             }
             if (!audio.TryDequeue(out var notice)) return;
             var mix = settings.Audio;
-            var (tone, channelVolume) = notice.AlertMarket != null ? (settings.PriceAlertTone, mix.PriceAlert) : notice.Module switch
+            var (tone, channelVolume) = notice.Movement is { } panel
+                ? (notice.Module == SignalModule.Volume ? (panel.VolumeTone, mix.Volume) : (panel.PriceTone, mix.Price))
+                : notice.AlertMarket != null ? (settings.PriceAlertTone, mix.PriceAlert) : notice.Module switch
             {
                 SignalModule.Volume => (settings.VolumeSignalTone, mix.Volume),
                 SignalModule.Price => (settings.PriceSignalTone, mix.Price),

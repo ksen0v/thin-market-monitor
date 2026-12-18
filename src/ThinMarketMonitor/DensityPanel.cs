@@ -43,9 +43,14 @@ internal sealed class DensityPanel : DockPanel
     private double? pendingOffset;
     private bool terminalEnabled;
 
+    internal Action<Market>? SelectMarket { get; }
+    internal Action<Market?>? HoverMarket { get; }
     public DensityPanel(DensityOptions options, Action openSettings, Action<Market> editCoin,
-        Action<Market> blockCoin, Action<Market> openInTerminal, Action selectionChanged)
+        Action<Market> blockCoin, Action<Market> openInTerminal, Action selectionChanged,
+        Action<Market>? selectMarket = null, Action<Market?>? hoverMarket = null)
     {
+        SelectMarket = selectMarket;
+        HoverMarket = hoverMarket;
         this.options = options;
         this.editCoin = editCoin;
         this.blockCoin = blockCoin;
@@ -70,7 +75,7 @@ internal sealed class DensityPanel : DockPanel
         tools.Children.Add(sources);
         top.Child = tools;
         SetDock(top, Dock.Top);
-        Children.Add(top);
+        if (selectMarket == null) Children.Add(top);
 
         status.TextWrapping = TextWrapping.NoWrap;
         status.TextTrimming = TextTrimming.CharacterEllipsis;
@@ -106,11 +111,11 @@ internal sealed class DensityPanel : DockPanel
             displayed = levels;
             UpdateCards(levels);
         }
-        sources.Refresh();
+        if (SelectMarket == null) sources.Refresh();
 
         int failed = venues.Sum(venue => venue.Failed);
         int limited = venues.Sum(venue => venue.Limited);
-        status.Text = venues.Length == 0 ? "Выберите биржу и рынок сверху." : debug
+        status.Text = venues.Length == 0 ? SelectMarket == null ? "Выберите биржу и рынок сверху." : "Ожидание доступных стаканов…" : debug
             ? $"Плотностей: {levels.Length:N0} · Стаканы: {venues.Sum(v => v.Sampled):N0}/{venues.Sum(v => v.Markets):N0}" +
               (pending.Length > 0 ? $" · Каталоги: {pending.Length}" : "") +
               (limited > 0 ? $" · Глубина ограничена: {limited:N0}" : "") +
@@ -224,7 +229,7 @@ internal sealed class DensityPanel : DockPanel
             if (!Visible(card) && card.View?.IsKeyboardFocusWithin != true) continue;
             if (card.View == null)
             {
-                card.View = new DensityCard(card.Key, card.Levels, editCoin, blockCoin, openInTerminal);
+                card.View = new DensityCard(card.Key, card.Levels, editCoin, blockCoin, openInTerminal, SelectMarket, HoverMarket);
                 card.View.SetColibriEnabled(terminalEnabled);
                 board.Children.Add(card.View);
                 realized.Add(card);

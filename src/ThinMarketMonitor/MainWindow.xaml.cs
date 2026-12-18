@@ -156,6 +156,7 @@ public partial class MainWindow : Window, IDisposable
             timer.Start();
             await ReloadCatalogs();
         };
+        SwitchStudio();
         PreviewKeyDown += KeyPressed;
         PreviewKeyUp += (_, e) =>
         {
@@ -185,6 +186,7 @@ public partial class MainWindow : Window, IDisposable
             e.Handled = true;
             return;
         }
+        if (studio != null) { studio.Key(e); return; }
         if (playerWorkspace) return;
         RefreshDrawingMagnet(e);
         var underMouse = overviewChart.IsVisible && overviewChart.IsMouseOver ? overviewChart
@@ -451,8 +453,8 @@ public partial class MainWindow : Window, IDisposable
                 ? "Часть исключений не применена · каталоги недоступны" : "Загрузка каталогов для исключений…";
         if (overviewChart.Choice?.Key != settings.OverviewChoice?.Key) overviewChart.Choice = settings.OverviewChoice;
         overviewChart.Resolve(result.Markets.FirstOrDefault(m => m.Key == settings.OverviewChoice?.Key && settings.ShowsOverviewMarket(m)));
-        overviewChart.Activate(overview);
-        overviewPanel.SetSource(result.Markets, overview && settings.OverviewDrawer, pending, details,
+        overviewChart.Activate(overview && studio == null);
+        overviewPanel.SetSource(result.Markets, studio == null && overview && settings.OverviewDrawer, pending, details,
             catalogUnavailable: unavailable > 0, noSources: enabled.Length == 0, exclusionNotice: exclusionNotice);
         settingsPanel?.UpdateQuoteChoices(OverviewSourceQuotes());
         RefreshDensities();
@@ -588,6 +590,16 @@ public partial class MainWindow : Window, IDisposable
             UpdateLayout();
             if (!GridSpace.IsVisible || PlayerHost.IsVisible)
                 throw new InvalidOperationException("The market player did not return to signals.");
+            settings.StudioMode = true;
+            SwitchStudio();
+            foreach (var kind in Enum.GetValues<TileKind>()) studio!.Add(kind);
+            UpdateLayout();
+            if (!StudioHost.IsVisible || studio!.Charts.Single().ActualHeight <= 0 ||
+                Settings.Deserialize(System.Text.Json.JsonSerializer.Serialize(settings)).Desks[0].Tiles.Count != 4)
+                throw new InvalidOperationException("Workspace layout or persistence failed.");
+            studio.CheckPanels();
+            settings.StudioMode = false;
+            SwitchStudio();
         }
         finally
         {
@@ -614,6 +626,7 @@ public partial class MainWindow : Window, IDisposable
                 if (!stop.IsCancellationRequested)
                 {
                     catalogs[v] = catalog;
+                    studio?.CatalogChanged(v);
                     if (playerWorkspace) playerPanel?.SetCatalogs(catalogs);
                     if (settings.PriceAlerts.Any(alert => alert.Source == v)) RefreshPriceAlertMarkets();
                     if (settings.Densities.NeedsCatalog(v)) ConfigureDensities();
@@ -641,7 +654,7 @@ public partial class MainWindow : Window, IDisposable
     {
         bool defaultSpot = !MarketSource.All.Any(source => settings.Rule(source) == ListingRule.Require);
         return catalogs.Where(entry => entry.Value.ConnectionFailed).Select(entry => entry.Key).Where(source =>
-            playerWorkspace || settings.Densities.NeedsCatalog(source) || settings.PriceAlerts.Any(alert => alert.Active && alert.Source == source) ||
+            studio?.Uses(source) == true || playerWorkspace || settings.Densities.NeedsCatalog(source) || settings.PriceAlerts.Any(alert => alert.Active && alert.Source == source) ||
             settings.Rule(source) != ListingRule.Ignore || defaultSpot && source.Segment == Segment.Spot ||
             settings.Overview && settings.OverviewSourceRule(source) != ListingRule.Ignore).ToArray();
     }
@@ -668,7 +681,7 @@ public partial class MainWindow : Window, IDisposable
     {
         var result = ListingFilter.Apply(catalogs, settings.Rule);
         missing = result.Missing.ToArray();
-        var allowed = result.Markets.Where(settings.ShowsSignalMarket).ToArray();
+        var allowed = studio == null ? result.Markets.Where(settings.ShowsSignalMarket).ToArray() : Array.Empty<Market>();
         bool candidatesChanged = !candidates.SequenceEqual(allowed);
         if (candidatesChanged) candidates = allowed;
         var nextRules = settings.VolumeFilters.Where(r => r.Enabled).ToArray();
@@ -764,6 +777,7 @@ public partial class MainWindow : Window, IDisposable
 
     private async void Tick(object? sender, EventArgs e)
     {
+        studio?.Tick();
         DrainPriceAlerts();
         _ = PollPriceAlertTrades();
         _ = RefreshPlayerCatalogs();
@@ -791,7 +805,7 @@ public partial class MainWindow : Window, IDisposable
         if (stop.IsCancellationRequested) return;
         if (!loading && (volumeFilter != null || spreadFilter != null)) RefreshEligibility();
         for (int i = 0; i < 150 && streams != null && streams.TryRead(out var signal); i++)
-            if (eligible.Contains(signal!.Market.Key)) Place(signal);
+            if (studio == null && eligible.Contains(signal!.Market.Key)) Place(signal);
         ShowCoverage();
     }
 
@@ -946,6 +960,7 @@ public partial class MainWindow : Window, IDisposable
         DialogHost.Content = null;
         Overlay.Visibility = Visibility.Collapsed;
         Workspace.IsEnabled = true;
+        SwitchStudio();
         UpdateNavigation();
         if (previousFocus != null) Keyboard.Focus(previousFocus);
         previousFocus = null;
@@ -1021,6 +1036,7 @@ public partial class MainWindow : Window, IDisposable
     {
         if (stop.IsCancellationRequested) return;
         stop.Cancel();
+        studio?.Dispose();
         AccessKeyManager.Unregister("С", SignalsButton);
         AccessKeyManager.Unregister("О", OverviewButton);
         AccessKeyManager.Unregister("П", DensityButton);

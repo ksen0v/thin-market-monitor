@@ -36,7 +36,10 @@ internal static class SignalSound
         new(SignalTone.System, "Системный"),
         new(SignalTone.Bell, "Колокольчик"),
         new(SignalTone.Double, "Двойной"),
-        new(SignalTone.Soft, "Мягкий")
+        new(SignalTone.Soft, "Мягкий"),
+        new(SignalTone.Rise, "Подъём"), new(SignalTone.Fall, "Спуск"),
+        new(SignalTone.Pulse, "Пульс"), new(SignalTone.Glass, "Стекло"),
+        new(SignalTone.Bass, "Бас"), new(SignalTone.Trio, "Три ноты")
     ];
 
     public static void Play(SignalTone tone, int volume, CancellationToken ct)
@@ -123,6 +126,12 @@ internal static class SignalSound
         {
             SignalTone.Bell => [(880, 250)],
             SignalTone.Double => [(660, 95), (0, 38), (990, 140)],
+            SignalTone.Rise => [(520, 80), (780, 100), (1040, 140)],
+            SignalTone.Fall => [(960, 120), (640, 160)],
+            SignalTone.Pulse => [(740, 60), (0, 60), (740, 60)],
+            SignalTone.Glass => [(1568, 240)],
+            SignalTone.Bass => [(247, 210), (196, 180)],
+            SignalTone.Trio => [(523, 90), (659, 90), (784, 220)],
             SignalTone.Soft => [(480, 220)],
             _ => throw new ArgumentOutOfRangeException(nameof(tone))
         };

@@ -699,7 +699,7 @@ internal static class ChartFeatureChecks
         var panel = Field<SettingsPanel>(window, "settingsPanel");
         var nav = Field<Button[]>(panel, "navigation");
         var pages = Field<FrameworkElement[]>(panel, "pages");
-        var mode = ((StackPanel)pages[10]).Children.OfType<CheckBox>().Single();
+        var mode = ((StackPanel)pages[10]).Children.OfType<CheckBox>().Single(box => Equals(box.Content, "Режим диагностики"));
         var formula = Field<List<TextBlock>>(panel, "diagnosticCopy").Single(block => block.Text.StartsWith("Спред ="));
         var catalog = (TextBlock)window.FindName("CatalogStatus");
         var log = Field<TextBlock>(panel, "result");

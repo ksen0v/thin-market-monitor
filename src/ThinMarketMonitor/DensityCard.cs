@@ -33,7 +33,7 @@ internal sealed class DensityCard : Border
     private DensityLevel[] levels;
 
     public DensityCard(DensityCardKey key, DensityLevel[] levels, Action<Market> editCoin, Action<Market> blockCoin,
-        Action<Market> openInTerminal)
+        Action<Market> openInTerminal, Action<Market>? selectMarket = null, Action<Market?>? hoverMarket = null)
     {
         this.levels = levels;
         this.openInTerminal = openInTerminal;
@@ -79,12 +79,22 @@ internal sealed class DensityCard : Border
         };
         DockPanel.SetDock(segment, Dock.Right);
         header.Children.Add(segment);
-        header.Children.Add(new TextBlock
+        var ticker = new TextBlock
         {
             Text = key.Title, ToolTip = key.Title, FontWeight = FontWeights.SemiBold, Foreground = Terminal.Brush("Text"),
             VerticalAlignment = VerticalAlignment.Center, TextWrapping = TextWrapping.NoWrap,
             TextTrimming = TextTrimming.CharacterEllipsis
-        });
+        };
+        if (selectMarket != null)
+        {
+            settings.Visibility = blacklist.Visibility = Visibility.Collapsed;
+            ticker.Foreground = new SolidColorBrush(Color.FromRgb(66,183,246));
+            ticker.Cursor = Cursors.Hand;
+            ticker.MouseLeftButtonDown += (_,_) => selectMarket(this.levels[0].Market);
+            ticker.MouseEnter += (_,_) => hoverMarket?.Invoke(this.levels[0].Market);
+            ticker.MouseLeave += (_,_) => hoverMarket?.Invoke(null);
+        }
+        header.Children.Add(ticker);
 
         var surface = new Border
         {

@@ -18,7 +18,7 @@ public partial class MainWindow
 
     private void ConfigureDensities()
     {
-        densityMonitor.Configure(settings.Densities, catalogs);
+        densityMonitor.Configure(studio == null ? settings.Densities : new DensityOptions(), catalogs);
         settingsPanel?.UpdateDensityBlacklist(densityMonitor.AutomaticBlacklist);
     }
 
