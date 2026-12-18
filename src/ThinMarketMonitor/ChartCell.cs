@@ -59,13 +59,13 @@ internal sealed partial class ChartCell : Border
     public CandlePlot Plot => plot;
 
     public ChartCell(ExchangeApi api, int number, Action? choose, Action save, Func<long> nextOrder, Func<ChartGesture> gesture,
-        Func<int[]> frameButtons, ChartFeatures? features = null)
+        Func<int[]> frameButtons, ChartFeatures? features = null, bool compact = false, Grid? tileHeader = null)
     {
         this.api = api;
         overview = number == 0;
         this.nextOrder = nextOrder;
         this.frameButtons = frameButtons;
-        plot = new CandlePlot(gesture) { Focusable = true };
+        plot = new CandlePlot(gesture) { Focusable = true, Compact = compact };
         chartSurface = new(plot, MoveInterestPane, CloseInterestPane, SavePaneWeights,
             venue => ChangeInterestPresentation(venue, mode => mode with { Usd = !mode.Usd }),
             venue => ChangeInterestPresentation(venue, mode => mode with { Candles = !mode.Candles }),
@@ -73,7 +73,7 @@ internal sealed partial class ChartCell : Border
         KeyboardNavigation.SetIsTabStop(plot, false);
         plot.OlderRequested += () => olderRequested = true;
         Margin = new Thickness(0, 0, 1, 1);
-        Padding = new Thickness(0, 0, 0, 4);
+        Padding = new Thickness(0, 0, 0, compact ? 0 : 4);
         Background = Terminal.Brush("Surface");
         detail.Foreground = Terminal.Brush("Muted");
         detail.MinHeight = 15;
@@ -126,13 +126,29 @@ internal sealed partial class ChartCell : Border
         header.Children.Add(label);
         DockPanel.SetDock(headerFrame, Dock.Top);
         var commandBar = new DockPanel();
-        var chartBody = new DockPanel();
+        Panel chartBody = compact ? new Grid() : new DockPanel();
         DockPanel.SetDock(commandBar, Dock.Top);
         ConfigureChartTools(commandBar, chartBody, features);
         commandBar.Children.Add(frameBar);
         DockPanel.SetDock(detail, Dock.Bottom);
-        layout.Children.Add(headerFrame);
-        layout.Children.Add(commandBar);
+        if (compact)
+        {
+            headerFrame.BorderThickness = new Thickness(0);
+            var controls = new WrapPanel { Children = { headerFrame,commandBar } };
+            DockPanel.SetDock(controls,Dock.Top);
+            if (tileHeader == null) layout.Children.Add(controls);
+            else
+            {
+                controls.Margin = new Thickness(23,0,0,0);
+                controls.VerticalAlignment = VerticalAlignment.Center;
+                tileHeader.Children.Add(controls);
+            }
+        }
+        else
+        {
+            layout.Children.Add(headerFrame);
+            layout.Children.Add(commandBar);
+        }
         layout.Children.Add(detail);
         DockPanel.SetDock(indicatorHint, Dock.Bottom);
         layout.Children.Add(indicatorHint);
@@ -543,6 +559,19 @@ internal sealed partial class CandlePlot : FrameworkElement
     internal const int DefaultVisibleBars = 440;
     internal const int MaxVisibleBars = 6000;
     private const double LatestFraction = .8;
+    internal bool Compact { get; init; }
+    private double CompactAxisWidth
+    {
+        get
+        {
+            // Reserve digits for the instrument's tick even when the last trade ends in zeroes.
+            double price = candles[^1].Close;
+            int digits = Instrument?.PriceTick is > 0m and decimal tick
+                ? ChartAxis.PriceLabel(price,(double)tick).Length : price.ToString("G9",Russian).Length;
+            double width = 8 + Math.Clamp(digits,4,8) * 6.5;
+            return Math.Min(ActualWidth*.44,Math.Ceiling(width));
+        }
+    }
     public int Frame { get; set; } = 60;
     internal Market? Instrument { private get; set; }
     private long BarTime => Frame * 1000L;
@@ -634,9 +663,10 @@ internal sealed partial class CandlePlot : FrameworkElement
     private View? CurrentView()
     {
         if (ActualWidth < 100 || ActualHeight < 48 || candles.Length == 0) return null;
-        double right = ActualWidth - (ActualWidth < 160 ? 46 : 70);
+        double right = ActualWidth - (Compact ? CompactAxisWidth : ActualWidth < 160 ? 46 : 70);
         var paneHeights = indicators is { Interest.Length: > 0 } ? MeasurePanes(ActualHeight) : null;
-        var rect = new Rect(Left, Top, right - Left, paneHeights?[0] ?? ActualHeight - Top - TimeAxisHeight);
+        double left = Compact ? 2 : Left;
+        var rect = new Rect(left, Top, right - left, paneHeights?[0] ?? ActualHeight - Top - TimeAxisHeight);
         double end = manualEnd ?? LiveEnd(visible);
         double start = end - visible * BarTime;
         if (fixedPrice is { } range) return new(rect, start, end, range.Low, range.High, paneHeights);
@@ -675,16 +705,17 @@ internal sealed partial class CandlePlot : FrameworkElement
         double priceY = view.Y(lastPrice);
         FormattedText? priceLabel = double.IsFinite(priceY) && priceY >= plot.Top && priceY <= plot.Bottom
             ? Text(lastPrice.ToString("G9", Russian), onAccent) : null;
+        LayoutPriceLevelBadges(view);
         Rect priceBadge = Rect.Empty;
         if (priceLabel != null)
         {
             double height = Math.Min(plot.Height, priceLabel.Height + 4);
-            double width = Math.Min(ActualWidth - plot.Right - 4, plot.Width - 2);
-            priceBadge = new Rect(plot.Right - width - 1, Math.Clamp(priceY - height / 2, plot.Top, plot.Bottom - height),
-                width, height);
+            double top = Math.Clamp(priceY - height / 2, plot.Top, plot.Bottom - height);
+            bool onAxis = Compact && priceLevelBadges?.Any(b => b.Bounds.Bottom >= top && b.Bounds.Top <= top+height) != true;
+            double width = onAxis ? ActualWidth - plot.Right : Math.Min(ActualWidth - plot.Right - 4, plot.Width - 2);
+            priceBadge = new Rect(onAxis ? plot.Right : plot.Right - width - 1,top,width,height);
         }
-        LayoutPriceLevelBadges(view);
-        DrawPriceGrid(dc, view, priceStep);
+        DrawPriceGrid(dc, view, priceStep,priceBadge);
         DrawTimeGrid(dc, view, plot, timeTicks);
         DrawTimeScale(dc, view, timeTicks);
 
@@ -713,7 +744,7 @@ internal sealed partial class CandlePlot : FrameworkElement
             dc.DrawRectangle(accent, null, priceBadge);
             dc.PushClip(new RectangleGeometry(priceBadge));
             double available = priceBadge.Width - 6;
-            if (priceLabel.Width > available)
+            if (!Compact && priceLabel.Width > available)
                 priceLabel = Text(lastPrice.ToString("G6", Russian), onAccent);
             FitAxisLabel(priceLabel, available);
             dc.DrawText(priceLabel, new Point(priceBadge.Right - priceLabel.Width - 3, priceBadge.Top + (priceBadge.Height - priceLabel.Height) / 2));
@@ -772,7 +803,7 @@ internal sealed partial class CandlePlot : FrameworkElement
             SetCrosshairPosition(null);
             return;
         }
-        double fraction = Math.Clamp((e.GetPosition(this).X - Left) / view.Plot.Width, 0, 1);
+        double fraction = Math.Clamp((e.GetPosition(this).X - view.Plot.Left) / view.Plot.Width, 0, 1);
         double count = ClampCount(visible * Math.Pow(e.Delta > 0 ? .78 : 1.28, Math.Abs(e.Delta) / 120d));
         if (manualEnd.HasValue)
             manualEnd = ClampEnd(view.End + (count - visible) * (1 - fraction) * BarTime, count);
@@ -960,7 +991,13 @@ internal sealed partial class CandlePlot : FrameworkElement
     }
 
     private static double ClampCount(double count) => Math.Clamp(count, 8, MaxVisibleBars);
-    private double LiveEnd(double count) => FollowEnd(candles[^1].Time, count, BarTime);
+    private double LiveEnd(double count)
+    {
+        if (!Compact || ActualWidth < 100) return FollowEnd(candles[^1].Time,count,BarTime);
+        double width = Math.Max(1,ActualWidth-CompactAxisWidth-2);
+        // Keep the entire last candle plus a small breathing space at every zoom.
+        return candles[^1].Time + (1 + count * Math.Min(.04,12/width)) * BarTime;
+    }
     private double ClampEnd(double value, double count) => Math.Clamp(value,
         Math.Min(LiveEnd(count), candles[0].Time + count * BarTime), DateTimeOffset.MaxValue.AddDays(-2).ToUnixTimeMilliseconds());
     private void RequestOlder(bool backwards)

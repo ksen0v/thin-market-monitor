@@ -43,9 +43,9 @@ public partial class MainWindow
                     panel.Children.Add(combo);
                     actions.Add(() => set((SignalTone)combo.SelectedValue));
                 }
-                void Rules(string name, Threshold[] rules, Action<Threshold[]> set, bool turnover = false)
+                void Rules(string name, Threshold[] rules, Action<Threshold[]> set)
                 {
-                    Label(name + (turnover ? " · минуты, минимум $" : " · секунды, порог в %"));
+                    Label(name + " · секунды, порог в %");
                     var rows = new StackPanel();
                     panel.Children.Add(rows);
                     var values = new List<Threshold>();
@@ -66,7 +66,7 @@ public partial class MainWindow
                         values.Clear();
                         foreach (StackPanel row in rows.Children)
                         {
-                            if (!int.TryParse(((TextBox)row.Children[1]).Text,out int seconds) || seconds is <1 or >3600 || turnover && seconds > 1440 ||
+                            if (!int.TryParse(((TextBox)row.Children[1]).Text,out int seconds) || seconds is <1 or >3600 ||
                                 !double.TryParse(((TextBox)row.Children[2]).Text.Replace(',','.'),NumberStyles.Float,
                                     CultureInfo.InvariantCulture,out double pct) || !(pct > 0 && pct <= 1e12) ||
                                 values.Any(v => v.Seconds == seconds)) return false;
@@ -95,23 +95,12 @@ public partial class MainWindow
                     Toggle("Превью при наведении без графика",Options.Hover,v=>Options.Hover=v);
                     if (Kind == TileKind.Moves)
                     {
+                        Toggle("Исключать акции, ETF и индексы",Options.HideStocksAndFunds,v=>Options.HideStocksAndFunds=v);
                         Toggle("Карточки поверх окон",Options.Popup,v=>Options.Popup=v);
                         Toggle("Звук",Options.Sound,v=>Options.Sound=v);
                         Tone("Цена",Options.PriceTone,v=>Options.PriceTone=v);
-                        Tone("Объём",Options.VolumeTone,v=>Options.VolumeTone=v);
                         Rules("Цена",Options.Prices,v=>Options.Prices=v);
-                        Rules("Рост объёма",Options.Volumes,v=>Options.Volumes=v);
-                        Rules("Оборот",Options.Filters.Select(f=>new Threshold(f.Seconds/60,f.Enabled,f.Usd)).ToArray(),
-                            v=>Options.Filters=v.Select(t=>new VolumeRule(t.Seconds*60,t.Enabled,t.Percent)).ToArray(),true);
-                        bool useSpread = Options.Spread.Enabled;
-                        double min = Options.Spread.Minimum ?? 0, max = Options.Spread.Maximum ?? 200;
-                        Toggle("Фильтр спреда",useSpread,v=>useSpread=v);
-                        Number("Спред от, %",min,0,200,v=>min=v,false);
-                        Number("Спред до, %",max,0,200,v=>max=v,false);
-                        actions.Add(()=>Options.Spread=new(useSpread,Math.Min(min,max),Math.Max(min,max)));
-                        Number("База объёма, мин",Options.Reference/60,1,60,v=>Options.Reference=(int)v*60);
                         Number("Пауза по монете, мин",Options.Cooldown,0,1440,v=>Options.Cooldown=(int)v);
-                        Number("Строк истории",Options.Limit,10,10000,v=>Options.Limit=(int)v);
                     }
                     if (Kind == TileKind.Depth)
                     {
@@ -131,9 +120,22 @@ public partial class MainWindow
                     var list = new WrapPanel();
                     foreach (var source in MarketSource.All)
                     {
-                        var box = new CheckBox { Content = source.Label, IsChecked = sources.Contains(source),
-                            Width = 148, Margin = new Thickness(0,4,0,3) };
-                        box.Click += (_,_) => { if (box.IsChecked == true) sources.Add(source); else sources.Remove(source); };
+                        var content = new StackPanel { Orientation = Orientation.Horizontal };
+                        content.Children.Add(Terminal.VenueLogo(source.Venue,17));
+                        content.Children.Add(new TextBlock { Text = source.Segment == Segment.Futures ? "F" : "S",
+                            FontWeight = FontWeights.SemiBold, Margin = new Thickness(6,0,0,0) });
+                        var box = new Button { Content = content, ToolTip = source.Label, Width = 55,
+                            Height = 32, Padding = new Thickness(3), Margin = new Thickness(2) };
+                        System.Windows.Automation.AutomationProperties.SetName(box,source.Label);
+                        void Paint()
+                        {
+                            bool on = sources.Contains(source);
+                            box.Background = Terminal.Brush(on ? "RequiredSurface" : "Plot");
+                            box.BorderBrush = Terminal.Brush(on ? "Rising" : "Outline");
+                            box.Foreground = Terminal.Brush(on ? "Rising" : "Muted");
+                        }
+                        box.Click += (_,_) => { if (!sources.Add(source)) sources.Remove(source); Paint(); };
+                        Paint();
                         list.Children.Add(box);
                     }
                     panel.Children.Add(list);
@@ -151,16 +153,15 @@ public partial class MainWindow
                         return;
                     }
                     var prices = Options.Prices;
-                    var volumes = Options.Volumes;
-                    int reference = Options.Reference;
                     foreach (var action in actions) action();
-                    if (reference != Options.Reference || !prices.SequenceEqual(Options.Prices) || !volumes.SequenceEqual(Options.Volumes))
+                    if (!prices.SequenceEqual(Options.Prices))
                     {
                         feed?.Dispose();
                         feed = null;
                     }
                     desk.popup.IsOpen = false;
                     Configure();
+                    if (Kind == TileKind.Moves) Host.notifications.SettingsChanged();
                     Host.Save();
                 }, "Сохранить настройки панели"));
                 desk.Show(panel);

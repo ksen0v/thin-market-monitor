@@ -10,7 +10,7 @@ internal sealed partial class CandlePlot
     private ChartTimeTick[] TimeGridTicks(View view) => ChartAxis.TimeTicks(view.Start, view.End, BarTime,
         Math.Max(2, (int)(view.Plot.Width / 82)), TimeZoneInfo.Local);
 
-    private void DrawPriceGrid(DrawingContext dc, View view, double priceStep)
+    private void DrawPriceGrid(DrawingContext dc, View view, double priceStep, Rect priceBadge)
     {
         var plot = view.Plot;
         double lastBottom = double.NegativeInfinity;
@@ -22,9 +22,11 @@ internal sealed partial class CandlePlot
             FitAxisLabel(label, ActualWidth - plot.Right - 7);
             double labelY = Math.Clamp(y - label.Height / 2, plot.Top, Math.Max(plot.Top, plot.Bottom - label.Height));
             double labelBottom = labelY + label.Height;
+            if (Compact && !priceBadge.IsEmpty && priceBadge.Left >= plot.Right &&
+                labelY < priceBadge.Bottom+1 && labelBottom > priceBadge.Top-1) continue;
             if (labelY < lastBottom + 2 || priceLevelBadges?.Any(badge =>
                 labelY < badge.Bounds.Bottom + 1 && labelBottom > badge.Bounds.Top - 1) == true) continue;
-            dc.DrawText(label, new Point(plot.Right + 5, labelY));
+            dc.DrawText(label, new Point(Compact ? ActualWidth - label.Width - 3 : plot.Right + 5, labelY));
             lastBottom = labelBottom;
         }
     }

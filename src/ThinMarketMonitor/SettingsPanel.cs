@@ -237,19 +237,46 @@ internal sealed partial class SettingsPanel : Border, IDisposable
     {
         var panel = new StackPanel();
         panel.Children.Add(Terminal.Heading("Интерфейс"));
-        var studio = new CheckBox { Content = "Рабочие пространства (Workspace)", IsChecked = settings.StudioMode, Margin = new Thickness(0, 8, 0, 4) };
-        studio.Click += (_, _) => { settings.StudioMode = studio.IsChecked == true; saveDiagnostics(); };
-        panel.Children.Add(studio);
-        panel.Children.Add(Terminal.Copy("Выключите для стандартного режима. Переключение при закрытии настроек."));
-        var mode = new CheckBox { Content = "Режим диагностики", IsChecked = settings.DebugMode, Margin = new Thickness(0, 5, 0, 8) };
-        AutomationProperties.SetName(mode, "Режим диагностики");
-        mode.Click += (_, _) =>
+        StackPanel Switch(string name, string leftLabel, string rightLabel, bool value, Action<bool> changed)
         {
-            settings.DebugMode = mode.IsChecked == true;
+            var toggle = new ToggleButton { Style = Terminal.Style("WorkspaceModeSwitch") };
+            AutomationProperties.SetName(toggle,name);
+            var left = new Button { Content = leftLabel, Style = Terminal.Style("IconButton") };
+            var right = new Button { Content = rightLabel, Style = Terminal.Style("IconButton") };
+            void SelectValue(bool enabled)
+            {
+                toggle.IsChecked = enabled;
+                left.Foreground = Terminal.Brush(enabled ? "Muted" : "Accent");
+                right.Foreground = Terminal.Brush(enabled ? "Accent" : "Muted");
+                if (value == enabled) return;
+                value = enabled;
+                changed(enabled);
+            }
+            toggle.Click += (_,_) => SelectValue(toggle.IsChecked == true);
+            left.Click += (_,_) => SelectValue(false);
+            right.Click += (_,_) => SelectValue(true);
+            toggle.PreviewKeyDown += (_,e) =>
+            {
+                if (e.Key is not (Key.Left or Key.Right)) return;
+                SelectValue(e.Key == Key.Right);
+                e.Handled = true;
+            };
+            SelectValue(value);
+            return new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0,8,0,4),
+                Children = { left,toggle,right } };
+        }
+        panel.Children.Add(Switch("Режим рабочих пространств","Стандартный","Workspace",settings.StudioMode,
+            enabled => { settings.StudioMode = enabled; saveDiagnostics(); }));
+        panel.Children.Add(Terminal.Copy("Режим изменится при закрытии настроек."));
+        var heading = Terminal.Heading("Режим диагностики");
+        heading.Margin = new Thickness(0,16,0,0);
+        panel.Children.Add(heading);
+        panel.Children.Add(Switch("Режим диагностики","Выключен","Включён",settings.DebugMode,enabled =>
+        {
+            settings.DebugMode = enabled;
             UpdateDiagnostics();
             saveDiagnostics();
-        };
-        panel.Children.Add(mode);
+        }));
         panel.Children.Add(Terminal.Copy("Показывает состояние потоков, счётчики и подробные пояснения."));
         return panel;
     }

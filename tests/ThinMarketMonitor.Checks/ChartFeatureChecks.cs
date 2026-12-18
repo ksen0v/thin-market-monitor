@@ -699,7 +699,9 @@ internal static class ChartFeatureChecks
         var panel = Field<SettingsPanel>(window, "settingsPanel");
         var nav = Field<Button[]>(panel, "navigation");
         var pages = Field<FrameworkElement[]>(panel, "pages");
-        var mode = ((StackPanel)pages[10]).Children.OfType<CheckBox>().Single(box => Equals(box.Content, "Режим диагностики"));
+        var mode = ((StackPanel)pages[10]).Children.OfType<StackPanel>()
+            .SelectMany(row => row.Children.OfType<ToggleButton>())
+            .Single(button => AutomationProperties.GetName(button) == "Режим диагностики");
         var formula = Field<List<TextBlock>>(panel, "diagnosticCopy").Single(block => block.Text.StartsWith("Спред ="));
         var catalog = (TextBlock)window.FindName("CatalogStatus");
         var log = Field<TextBlock>(panel, "result");
@@ -738,7 +740,7 @@ internal static class ChartFeatureChecks
         void Toggle(bool enabled)
         {
             mode.IsChecked = enabled;
-            mode.RaiseEvent(new RoutedEventArgs(CheckBox.ClickEvent));
+            mode.RaiseEvent(new RoutedEventArgs(ToggleButton.ClickEvent));
             window.UpdateLayout();
         }
         static string GroupOf(Button button) => AutomationProperties.GetName(((FrameworkElement)button.Parent).Parent);

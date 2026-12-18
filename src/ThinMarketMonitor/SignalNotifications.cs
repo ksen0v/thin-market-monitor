@@ -110,7 +110,8 @@ internal sealed class SignalNotifications : IDisposable
         if (disposed || !Fresh(signal.Time, Now)) return;
         var card = SignalNotice.From(signal);
         Publish(card with { AlertMarket = signal.Market, Movement = options,
-            Details = $"{DateTimeOffset.FromUnixTimeMilliseconds(signal.Time).ToLocalTime():HH:mm:ss} · 24 ч {turnover} $\n{card.Details}" });
+            Kind = $"{signal.Value:+0.##;-0.##;0}%  {Frames.Label(signal.Seconds)}",
+            Details = turnover });
     }
 
     public void PublishDensity(DensityLevel level)
@@ -173,9 +174,9 @@ internal sealed class SignalNotifications : IDisposable
 
     private long Now => clock.GetUtcNow().ToUnixTimeMilliseconds();
     private static bool Fresh(long time, long now) => time >= now - MaximumAge && time <= now + 3000;
-    private bool PopupEnabled(SignalNotice notice) => notice.Movement is { } tile ? tile.Popup : notice.AlertMarket != null ? settings.PriceAlertPopup :
+    private bool PopupEnabled(SignalNotice notice) => notice.Movement is { } tile ? tile.Popup && notice.AlertMarket is { } m && tile.AllowsMovement(m) : notice.AlertMarket != null ? settings.PriceAlertPopup :
         notice.Module == null ? settings.Densities.Popup : settings.SignalPopup;
-    private bool SoundEnabled(SignalNotice notice) => notice.Movement is { } tile ? tile.Sound : notice.AlertMarket != null ? settings.PriceAlertSound :
+    private bool SoundEnabled(SignalNotice notice) => notice.Movement is { } tile ? tile.Sound && notice.AlertMarket is { } m && tile.AllowsMovement(m) : notice.AlertMarket != null ? settings.PriceAlertSound :
         notice.Module == null ? settings.Densities.Sound : settings.SignalSound;
     private bool VoiceEnabled(SignalNotice notice) => notice.Movement == null && notice.Module != null && settings.SignalVoice;
 
@@ -227,7 +228,7 @@ internal sealed class SignalNotifications : IDisposable
             if (!audio.TryDequeue(out var notice)) return;
             var mix = settings.Audio;
             var (tone, channelVolume) = notice.Movement is { } panel
-                ? (notice.Module == SignalModule.Volume ? (panel.VolumeTone, mix.Volume) : (panel.PriceTone, mix.Price))
+                ? (panel.PriceTone, mix.Price)
                 : notice.AlertMarket != null ? (settings.PriceAlertTone, mix.PriceAlert) : notice.Module switch
             {
                 SignalModule.Volume => (settings.VolumeSignalTone, mix.Volume),
@@ -333,7 +334,8 @@ internal sealed class SignalPopupWindow(Action<Market>? openAlert = null, Func<b
     private const double Inset = 16;
     private Window? window;
     private TextBlock? ticker, kind, details;
-    private Border? badge;
+    private StackPanel? venue, standard;
+    private Button? movementTerminal;
     private Button? openTerminal;
     private Market? alertMarket;
 
@@ -348,7 +350,13 @@ internal sealed class SignalPopupWindow(Action<Market>? openAlert = null, Func<b
         }
         UpdateNotice(notice);
         var workArea = SystemParameters.WorkArea;
-        window!.Width = Math.Clamp(workArea.Width - Inset * 2, 1, 380);
+        double width = 312;
+        if (venue!.Visibility == Visibility.Visible)
+        {
+            venue.Measure(new Size(double.PositiveInfinity,double.PositiveInfinity));
+            width = Math.Ceiling(venue.DesiredSize.Width)+21;
+        }
+        window!.Width = Math.Clamp(workArea.Width - Inset * 2, 1, width);
         window.Left = workArea.Right - window.Width - Inset;
         window.Top = workArea.Top + Inset;
         if (!window.IsVisible) window.Show();
@@ -360,66 +368,79 @@ internal sealed class SignalPopupWindow(Action<Market>? openAlert = null, Func<b
         window ??= CreateWindow();
         ticker!.Text = notice.Ticker;
         kind!.Text = notice.Kind;
+        venue!.Children.Clear();
+        bool movement = notice.Movement != null && alertMarket != null;
+        standard!.Visibility = movement ? Visibility.Collapsed : Visibility.Visible;
+        venue.Visibility = movement ? Visibility.Visible : Visibility.Collapsed;
+        if (notice.Movement != null && alertMarket is { } market)
+        {
+            venue.Children.Add(Terminal.VenueLogo(market.Venue,16));
+            venue.Children.Add(new TextBlock { Text = market.Source.Segment == Segment.Futures ? "F" : "S",
+                Foreground = Terminal.Brush("Muted"), VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(5,0,10,0), FontWeight = FontWeights.SemiBold });
+            venue.Children.Add(new TextBlock { Text = notice.Ticker, VerticalAlignment = VerticalAlignment.Center,
+                FontSize = 14, FontWeight = FontWeights.SemiBold });
+            venue.Children.Add(movementTerminal!);
+            venue.Children.Add(new TextBlock { Text = notice.Details, Margin = new Thickness(10,0,10,0),
+                VerticalAlignment = VerticalAlignment.Center });
+            venue.Children.Add(new TextBlock { Text = notice.Kind, VerticalAlignment = VerticalAlignment.Center,
+                Foreground = Terminal.Brush(notice.Kind.StartsWith('-') ? "Falling" : "Rising") });
+        }
         details!.Text = notice.Details;
-        bool volume = notice.Module == SignalModule.Volume;
-        kind.Foreground = Terminal.Brush(volume ? "Rising" : "Accent");
-        badge!.Background = Terminal.Brush(volume ? "RequiredSurface" : "AccentSurface");
-        badge.Child = Terminal.Icon(alertMarket != null ? "bell" : notice.Module == null ? "density-nav" : volume ? "volume" : "activity");
-        System.Windows.Documents.TextElement.SetForeground(badge.Child, kind.Foreground);
+        kind.Foreground = Terminal.Brush(notice.Module == SignalModule.Volume ? "Rising" : "Accent");
         UpdateAction();
     }
 
     private Window CreateWindow()
     {
-        ticker = new TextBlock { FontSize = 16, FontWeight = FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap };
-        kind = Terminal.Copy("");
+        ticker = new TextBlock { FontSize = 14, FontWeight = FontWeights.SemiBold,
+            VerticalAlignment = VerticalAlignment.Center, TextWrapping = TextWrapping.Wrap, MaxWidth = 146 };
+        kind = new TextBlock { FontSize = 12, Margin = new Thickness(6,0,0,0), VerticalAlignment = VerticalAlignment.Center };
         details = Terminal.Copy("", muted: false);
-        var caption = new StackPanel { Margin = new Thickness(10, 0, 5, 0) };
-        caption.Children.Add(ticker);
-        caption.Children.Add(kind);
-
+        details.FontSize = 12;
+        details.LineHeight = 16;
+        details.Margin = new Thickness(0,2,0,0);
         var close = Terminal.IconButton("close", "Закрыть уведомление");
-        close.Width = close.Height = 25;
+        close.Width = close.Height = 23;
         close.Focusable = false;
         close.VerticalAlignment = VerticalAlignment.Top;
         close.Click += (_, _) => window?.Hide();
-        badge = new Border { Width = 32, Height = 32, CornerRadius = new CornerRadius(6), VerticalAlignment = VerticalAlignment.Top };
-        var header = new DockPanel();
-        DockPanel.SetDock(close, Dock.Right);
-        DockPanel.SetDock(badge, Dock.Left);
-        header.Children.Add(close);
-        header.Children.Add(badge);
-        header.Children.Add(caption);
-        var content = new StackPanel();
-        content.Children.Add(header);
-        var separator = Terminal.Rule(new Thickness(0, 1, 0, 0));
-        separator.Margin = new Thickness(0, 9, 0, 8);
-        content.Children.Add(separator);
-        content.Children.Add(details);
-        var terminalLabel = new StackPanel { Orientation = Orientation.Horizontal };
-        terminalLabel.Children.Add(Terminal.AssetLogo("colibri", 15));
-        terminalLabel.Children.Add(new TextBlock { Text = "Открыть в Colibri", Margin = new Thickness(6, 0, 0, 0) });
-        openTerminal = new Button
-        {
-            Content = terminalLabel, MinHeight = 26, Focusable = false, HorizontalAlignment = HorizontalAlignment.Left,
-            Margin = new Thickness(0, 9, 0, 0), Visibility = Visibility.Collapsed
-        };
-        System.Windows.Automation.AutomationProperties.SetName(openTerminal, "Открыть в Colibri");
-        openTerminal.Click += (_, _) =>
+        openTerminal = Terminal.IconButton("external","Открыть в Colibri");
+        openTerminal.Content = Terminal.AssetLogo("colibri",16);
+        openTerminal.Padding = new Thickness(0);
+        openTerminal.Margin = new Thickness(3,0,0,0);
+        openTerminal.Focusable = false;
+        openTerminal.Visibility = Visibility.Collapsed;
+        movementTerminal = Terminal.IconButton("external","Открыть в Colibri");
+        movementTerminal.Content = Terminal.AssetLogo("colibri",16);
+        movementTerminal.Padding = new Thickness(0);
+        movementTerminal.Margin = new Thickness(3,0,0,0);
+        movementTerminal.Focusable = false;
+        openTerminal.Click += Open;
+        movementTerminal.Click += Open;
+        void Open(object sender, RoutedEventArgs args)
         {
             if (alertMarket is not { } market || openAlert == null || canOpenAlert?.Invoke() == false) return;
             openAlert(market);
             window?.Hide();
-        };
-        content.Children.Add(openTerminal);
+        }
+        var header = new DockPanel();
+        DockPanel.SetDock(close,Dock.Right);
+        header.Children.Add(close);
+        header.Children.Add(new WrapPanel { Children = { ticker,openTerminal,kind } });
+        venue = new StackPanel { Orientation = Orientation.Horizontal };
+        standard = new StackPanel { Children = { header,details } };
+        var content = new Grid { Children = { standard, new Viewbox { Child = venue, StretchDirection = StretchDirection.DownOnly } } };
         var view = new Window
         {
             Title = "Thin Market Monitor · Сигнал", WindowStyle = WindowStyle.None, ResizeMode = ResizeMode.NoResize,
-            ShowActivated = false, ShowInTaskbar = false, Topmost = true, Focusable = false, AllowsTransparency = true,
+            ShowActivated = false, ShowInTaskbar = false, Topmost = true, Focusable = false, AllowsTransparency = true, Opacity = .92,
             Background = Brushes.Transparent, SizeToContent = SizeToContent.Height, WindowStartupLocation = WindowStartupLocation.Manual,
             Content = new Border { Child = content, Background = Terminal.Brush("Surface"), BorderBrush = Terminal.Brush("Outline"),
-                BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(8), Padding = new Thickness(14, 11, 13, 12) }
+                BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(8), Padding = new Thickness(9, 5, 6, 7) }
         };
+        view.MouseEnter += (_,_) => view.Opacity = 1;
+        view.MouseLeave += (_,_) => view.Opacity = .92;
         view.SourceInitialized += (_, _) => ((HwndSource)PresentationSource.FromVisual(view)).AddHook(NoActivation);
         return view;
     }
@@ -427,7 +448,7 @@ internal sealed class SignalPopupWindow(Action<Market>? openAlert = null, Func<b
     internal void UpdateAction()
     {
         if (openTerminal == null) return;
-        openTerminal.Visibility = alertMarket != null && openAlert != null && canOpenAlert?.Invoke() != false
+        movementTerminal!.Visibility = openTerminal.Visibility = alertMarket != null && openAlert != null && canOpenAlert?.Invoke() != false
             ? Visibility.Visible : Visibility.Collapsed;
     }
 

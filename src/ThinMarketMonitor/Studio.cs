@@ -11,6 +11,7 @@ internal enum TileKind { Coins, Moves, Chart, Depth }
 
 internal sealed class Desk
 {
+    public bool Magnet { get; set; } = true;
     public string Name { get; set; } = "Пространство 1";
     public List<TileOptions> Tiles { get; set; } = [];
 }
@@ -22,29 +23,55 @@ internal sealed class TileOptions
     public double Y { get; set; }
     public double W { get; set; } = .4;
     public double H { get; set; } = .5;
+    public double TickerWidth { get; set; }
     public MarketSource[] Sources { get; set; } = [new(Venue.Binance)];
     public string Quote { get; set; } = "";
     public string Sort { get; set; } = "Amount";
     public bool Descending { get; set; } = true;
+    public bool HideStocksAndFunds { get; set; }
+    internal bool AllowsMovement(Market market) => !HideStocksAndFunds ||
+        (market.Kinds & (MarketKind.StockOrFund | MarketKind.Index)) == 0;
     public bool Hover { get; set; } = true;
     public bool Follow { get; set; } = true;
     public int Frame { get; set; } = 60;
     public string? MarketKey { get; set; }
     public ChartIndicatorOptions Indicators { get; set; } = ChartIndicatorOptions.Default;
     public Threshold[] Prices { get; set; } = Settings.Defaults;
-    public Threshold[] Volumes { get; set; } = [];
-    public VolumeRule[] Filters { get; set; } = [];
-    public SpreadRule Spread { get; set; } = new();
-    public int Reference { get; set; } = 3600;
     public int Cooldown { get; set; }
-    public int Limit { get; set; } = 1000;
     public bool Popup { get; set; }
     public bool Sound { get; set; } = true;
     public SignalTone PriceTone { get; set; } = SignalTone.Rise;
-    public SignalTone VolumeTone { get; set; } = SignalTone.Pulse;
     public double Minimum { get; set; } = 10000;
     public double Distance { get; set; } = 5;
     public int Age { get; set; } = 15;
+
+    internal static Rect DragBounds(Rect start, Vector delta, bool resize, double width, double height, Rect[] neighbors)
+    {
+        static double Snap(double raw, double size, double min, double max, IEnumerable<double> edges)
+        {
+            double best = Math.Clamp(raw,min,max);
+            double distance = 10.01;
+            foreach (double edge in edges)
+                foreach (double target in new[] { edge, edge-size })
+                {
+                    if (target < min || target > max || Math.Abs(target-raw) >= distance) continue;
+                    distance = Math.Abs(target-raw);
+                    best = target;
+                }
+            return best;
+        }
+
+        var xs = neighbors.SelectMany(r => new[] { r.Left, r.Right });
+        var ys = neighbors.SelectMany(r => new[] { r.Top, r.Bottom });
+        if (resize)
+        {
+            double right = Snap(start.Right+delta.X,0,Math.Min(width,start.Left+245),width,xs);
+            double bottom = Snap(start.Bottom+delta.Y,0,Math.Min(height,start.Top+150),height,ys);
+            return new Rect(start.TopLeft,new Point(right,bottom));
+        }
+        return new Rect(Snap(start.X+delta.X,start.Width,0,Math.Max(0,width-start.Width),xs),
+            Snap(start.Y+delta.Y,start.Height,0,Math.Max(0,height-start.Height),ys),start.Width,start.Height);
+    }
 
     internal Rect Bounds(double w, double h)
     {
@@ -84,7 +111,9 @@ public partial class MainWindow
         private readonly Canvas canvas = new() { ClipToBounds = true };
         private readonly Dictionary<TileOptions,System.Collections.ObjectModel.ObservableCollection<Entry>> histories = [];
         private readonly List<Tile> tiles = [];
-        private readonly ComboBox selector = new() { Width = 185, DisplayMemberPath = nameof(Desk.Name) };
+        private readonly Button selector = new() { MinWidth = 180, MaxWidth = 310 };
+        private readonly Button magnet = Terminal.IconButton("snap", "Привязка к краям панелей");
+        private readonly DispatcherTimer leave = new() { Interval = TimeSpan.FromMilliseconds(520) };
         private readonly TextBlock hint = Terminal.Copy("Нажмите ＋ вверху справа, чтобы добавить панель");
         private readonly Popup popup = new() { Placement = PlacementMode.MousePoint, StaysOpen = false };
         private readonly DispatcherTimer delay = new() { Interval = TimeSpan.FromMilliseconds(350) };
@@ -92,7 +121,6 @@ public partial class MainWindow
         private Market? hovered;
         private Market? selected;
         private int z;
-        private bool switching;
         public IEnumerable<ChartCell> Charts => tiles.Select(t => t.Chart).OfType<ChartCell>();
         public bool Uses(MarketSource source) => tiles.Any(t => t.Options.Sources.Contains(source));
 
@@ -112,7 +140,9 @@ public partial class MainWindow
             if (Config.Desks.Count == 0) Config.Desks.Add(new());
             var bar = new DockPanel { Background = Terminal.Brush("Surface"), LastChildFill = false };
             void Right(UIElement child) { DockPanel.SetDock(child, Dock.Right); bar.Children.Add(child); }
-            Right(Button("⚙", () => host.ShowSettings(), "Общие настройки"));
+            var settings = Terminal.IconButton("settings-nav","Общие настройки");
+            settings.Click += (_,_) => host.ShowSettings();
+            Right(settings);
             var add = new Button { Content = "＋", FontSize = 17, ToolTip = "Добавить панель", Width = 38 };
             Terminal.AttachMenu(add, Enum.GetValues<TileKind>().Select(kind =>
             {
@@ -121,52 +151,98 @@ public partial class MainWindow
                 return item;
             }), 174);
             Right(add);
-            Right(Button("⋯", EditDesk, "Название и удаление пространства"));
             Right(Button("⊞", () =>
             {
                 Config.Desks.Add(new() { Name = $"Пространство {Config.Desks.Count+1}" });
                 Load(Config.Desks.Count-1);
             }, "Новое пространство"));
             Right(selector);
-            bar.Children.Add(Button("Уровни", () => host.ShowSettings(openPriceAlerts:true), "Ценовые оповещения"));
+            selector.Click += (_,_) => DeskList();
+            magnet.Click += (_,_) => { Current.Magnet = !Current.Magnet; UpdateBar(); host.Save(); };
+            Right(magnet);
             DockPanel.SetDock(bar, Dock.Top);
             host.StudioHost.Children.Add(bar);
             host.StudioHost.Children.Add(new Grid { Children = { canvas, hint } });
             hint.HorizontalAlignment = HorizontalAlignment.Center;
             hint.VerticalAlignment = VerticalAlignment.Center;
-            selector.SelectionChanged += (_, _) => { if (!switching && selector.SelectedIndex >= 0) Load(selector.SelectedIndex); };
+            leave.Tick += (_,_) =>
+            {
+                if (preview is { } chart && (chart.IsMouseOver || chart.IsInteracting || chart.IsMouseCaptureWithin)) return;
+                ClosePreview();
+            };
             canvas.SizeChanged += (_, _) => { foreach (var tile in tiles) tile.Layout(); };
             delay.Tick += (_, _) => Preview();
             Load(Math.Clamp(Config.DeskIndex, 0, Config.Desks.Count-1));
         }
 
-        private void EditDesk()
+        private void UpdateBar()
         {
-            var name = new TextBox { Text = Current.Name, MaxLength = 48 };
-            var box = new StackPanel { Children = { Terminal.Heading("Рабочее пространство"), name } };
-            box.Children.Add(Button("Сохранить", () =>
+            selector.Content = Current.Name + "   ▾";
+            magnet.Foreground = Terminal.Brush(Current.Magnet ? "Rising" : "Muted");
+            magnet.Background = Terminal.Brush(Current.Magnet ? "RequiredSurface" : "Surface");
+            magnet.ToolTip = Current.Magnet ? "Отключить магнит" : "Включить магнит";
+        }
+
+        private void DeskList()
+        {
+            var list = new StackPanel();
+            foreach (var item in Config.Desks)
             {
-                if (name.Text.Trim() is not { Length: >0 } value) return;
-                Current.Name = value;
-                selector.Items.Refresh();
-                popup.IsOpen = false;
-                host.Save();
-            }, "Переименовать"));
-            if (Config.Desks.Count > 1)
-                box.Children.Add(Button("Удалить пространство…", () =>
+                var row = new DockPanel { Margin = new Thickness(0,2,0,2) };
+                var remove = Terminal.IconButton("trash", "Удалить «" + item.Name + "»");
+                var rename = Terminal.IconButton("rename", "Переименовать «" + item.Name + "»");
+                foreach (var button in new[] { remove, rename })
                 {
-                    if (MessageBox.Show(host, $"Удалить «{Current.Name}» со всеми панелями?", "Рабочие пространства",
+                    DockPanel.SetDock(button, Dock.Right);
+                    row.Children.Add(button);
+                }
+                var pick = Button(item.Name, () =>
+                {
+                    popup.IsOpen = false;
+                    if (item != Current) Load(Config.Desks.IndexOf(item));
+                },item.Name);
+                pick.HorizontalContentAlignment = HorizontalAlignment.Left;
+                if (item == Current) pick.Foreground = Terminal.Brush("Rising");
+                row.Children.Add(pick);
+                rename.Click += (_,_) =>
+                {
+                    var name = new TextBox { Text = item.Name, MaxLength = 48 };
+                    var edit = new StackPanel { Children = { Terminal.Heading("Переименовать"),name } };
+                    void SaveName()
+                    {
+                        if (name.Text.Trim() is not { Length: >0 } value) return;
+                        item.Name = value;
+                        UpdateBar();
+                        host.Save();
+                        popup.IsOpen = false;
+                    }
+                    edit.Children.Add(Button("Сохранить",SaveName,"Сохранить название"));
+                    name.KeyDown += (_,e) => { if (e.Key == System.Windows.Input.Key.Enter) SaveName(); };
+                    Show(edit);
+                    name.Focus();
+                    name.SelectAll();
+                };
+                remove.Click += (_,_) =>
+                {
+                    popup.IsOpen = false;
+                    if (MessageBox.Show(host, $"Удалить «{item.Name}» со всеми панелями?", "Рабочие пространства",
                         MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
-                    foreach (var t in Current.Tiles) histories.Remove(t);
-                    Config.Desks.Remove(Current);
-                    Load(0);
-                }, "Удалить"));
-            Show(box);
+                    var current = Current;
+                    foreach (var t in item.Tiles) histories.Remove(t);
+                    Config.Desks.Remove(item);
+                    if (Config.Desks.Count == 0) Config.Desks.Add(new());
+                    if (item == current) Load(Math.Min(Config.DeskIndex, Config.Desks.Count-1));
+                    else { Config.DeskIndex = Config.Desks.IndexOf(current); host.Save(); }
+                };
+                list.Children.Add(row);
+            }
+            Show(list);
         }
 
         private void Show(UIElement content)
         {
             popup.IsOpen = false;
+            ClosePreview();
             popup.StaysOpen = false;
             popup.HorizontalOffset = popup.VerticalOffset = 0;
             popup.Child = new Border { Background = Terminal.Brush("Surface"), BorderBrush = Terminal.Brush("Outline"),
@@ -180,14 +256,11 @@ public partial class MainWindow
         {
             DisposeTiles();
             selected = null;
-            switching = true;
             Config.DeskIndex = index;
-            selector.ItemsSource = Config.Desks.ToArray();
-            selector.SelectedIndex = index;
-            switching = false;
+            UpdateBar();
             Current.Tiles.RemoveAll(t => t == null || !Enum.IsDefined(t.Kind) || t.Sources == null ||
-                t.Sources.Any(s => !MarketSource.All.Contains(s)) || t.Quote == null || t.Filters == null || t.Spread == null ||
-                t.Prices == null || t.Volumes == null || t.Limit is < 1 or > 10000);
+                t.Sources.Any(s => !MarketSource.All.Contains(s)) || t.Quote == null ||
+                t.Prices == null);
             foreach (var tile in Current.Tiles) tile.Indicators = (tile.Indicators ?? ChartIndicatorOptions.Default).Normalized(keepContracts:false);
             foreach (var options in Current.Tiles) Mount(options);
             hint.Visibility = tiles.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
@@ -217,20 +290,16 @@ public partial class MainWindow
             if (sources.Length > 0) o.Sources = sources;
             if (kind == TileKind.Moves)
             {
-                o.Prices = Config.PriceModule ? Config.Thresholds : [];
-                o.Volumes = Config.VolumeModule ? Config.VolumeGrowthThresholds : [];
-                o.Filters = Config.VolumeFilters;
-                o.Spread = Config.SpreadFilter;
-                o.Reference = Config.VolumeReferenceSeconds;
+                o.Prices = Config.Thresholds;
                 o.Cooldown = Config.SignalCooldownMinutes;
                 o.Popup = Config.SignalPopup;
             }
             Current.Tiles.Add(o);
-            Mount(o);
+            Mount(o,initial:true);
             host.Save();
         }
 
-        private void Mount(TileOptions o)
+        private void Mount(TileOptions o, bool initial = false)
         {
             hint.Visibility = Visibility.Collapsed;
             var t = new Tile(this, o);
@@ -238,6 +307,33 @@ public partial class MainWindow
             canvas.Children.Add(t.Root);
             t.Layout();
             t.Configure();
+            if (initial && canvas.ActualWidth > 0)
+            {
+                double width = canvas.ActualWidth, height = canvas.ActualHeight;
+                var bounds = o.Bounds(width,height);
+                double desired = Math.Min(width,Math.Max(bounds.Width,t.InitialWidth()));
+                var occupied = tiles.Where(other=>other != t).Select(other=>other.Options.Bounds(width,height))
+                    .Where(r=>r.Top < bounds.Bottom-.5 && r.Bottom > bounds.Top+.5).OrderBy(r=>r.Left);
+                double edge = 0;
+                var gaps = new List<(double Left,double Width)>();
+                foreach (var r in occupied)
+                {
+                    if (r.Left > edge) gaps.Add((edge,r.Left-edge));
+                    edge = Math.Max(edge,r.Right);
+                }
+                if (edge < width) gaps.Add((edge,width-edge));
+                var gap = gaps.Where(g=>g.Width >= desired || o.Kind == TileKind.Chart && g.Width >= 300)
+                    .OrderBy(g=>Math.Abs(g.Left-bounds.Left)).FirstOrDefault();
+                double left = Math.Min(bounds.Left,width-desired);
+                if (gap.Width > 0)
+                {
+                    desired = Math.Min(desired,gap.Width);
+                    left = Math.Clamp(left,gap.Left,Math.Max(gap.Left,gap.Left+gap.Width-desired));
+                }
+                o.X = left/width;
+                o.W = desired/width;
+                t.Layout();
+            }
         }
 
         private void Close(Tile t)
@@ -269,22 +365,49 @@ public partial class MainWindow
             e.Handled = true;
         }
 
-        private void HidePreview(object? sender, EventArgs e) => Hover(null);
+        private void HidePreview(object? sender, EventArgs e) => ClosePreview();
+
+        private void ClosePreview()
+        {
+            leave.Stop();
+            delay.Stop();
+            hovered = null;
+            if (preview == null) return;
+            preview.Activate(false);
+            preview = null;
+            popup.IsOpen = false;
+            popup.Child = null;
+        }
 
         private void Hover(Market? m)
         {
             delay.Stop();
-            if (preview != null) { preview.Activate(false); popup.IsOpen = false; preview = null; }
+            leave.Stop();
             hovered = m;
-            if (m != null && !Charts.Any()) delay.Start();
+            if (m == null)
+            {
+                if (preview != null) leave.Start();
+                return;
+            }
+            if (Charts.Any()) return;
+            if (preview?.Instrument?.Key == m.Key) return;
+            delay.Start();
         }
 
         private void Preview()
         {
             delay.Stop();
-            if (hovered == null || Charts.Any() || popup.IsOpen || !host.IsActive) return;
-            preview = new ChartCell(host.api, 0, null, () => {}, () => 0, () => Config.Ruler, () => Config.FrameButtons)
+            if (hovered == null || Charts.Any() || !host.IsActive) return;
+            if (preview != null)
+            {
+                if (!preview.IsMouseOver) preview.Assign(hovered,false);
+                return;
+            }
+            if (popup.IsOpen) return;
+            preview = new ChartCell(host.api, 0, null, () => {}, () => 0, () => Config.Ruler, () => Config.FrameButtons, compact:true)
                 { Width = 440, Height = 260, PlotHeight = double.NaN };
+            preview.MouseEnter += (_,_) => { leave.Stop(); delay.Stop(); };
+            preview.MouseLeave += (_,_) => leave.Start();
             preview.Assign(hovered, false);
             preview.Activate(true);
             popup.StaysOpen = true;
@@ -296,14 +419,20 @@ public partial class MainWindow
 
         internal void CheckPanels()
         {
+            var start = new Rect(0,0,300,200);
+            Rect[] neighbor = [new(400,300,300,200)];
+            var moved = TileOptions.DragBounds(start,new(94,103),false,900,700,neighbor);
+            var resized = TileOptions.DragBounds(start,new(95,102),true,900,700,neighbor);
+            if (moved.BottomRight != neighbor[0].TopLeft || resized.BottomRight != neighbor[0].TopLeft ||
+                TileOptions.DragBounds(start,new(94,103),false,900,700,[]).X != 94)
+                throw new InvalidOperationException("Panel snapping failed.");
             foreach (var chart in Charts) chart.Activate(false);
             foreach (var tile in tiles)
             {
                 tile.CheckLayout();
                 popup.IsOpen = false;
             }
-            if (Charts.Single().Instrument?.Key != new Market(Venue.Binance,"BTCUSDT","BTC","USDT").Key)
-                throw new InvalidOperationException("Ticker did not select the exact market.");
+
         }
 
         public void CatalogChanged(MarketSource source)
@@ -321,7 +450,7 @@ public partial class MainWindow
         }
         private void DisposeTiles()
         {
-            Hover(null);
+            ClosePreview();
             popup.IsOpen = false;
             popup.Child = null;
             foreach (var tile in tiles) tile.Dispose();

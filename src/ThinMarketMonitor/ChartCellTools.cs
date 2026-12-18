@@ -34,7 +34,7 @@ internal sealed partial class ChartCell
     internal int MinimumGridHeight { get; private set; } = 116;
     internal event Action? IndicatorLayoutChanged;
 
-    private void ConfigureChartTools(DockPanel bar, DockPanel body, ChartFeatures? shared)
+    private void ConfigureChartTools(DockPanel bar, Panel body, ChartFeatures? shared)
     {
         if (shared == null) return;
         features = shared;
@@ -97,7 +97,14 @@ internal sealed partial class ChartCell
         drawingToolbar.Margin = new Thickness(4, 0, 4, 0);
         drawingToolbar.Padding = new Thickness(3);
         drawingToolbar.Child = drawingColumn;
-        DockPanel.SetDock(drawingToolbar, Dock.Left);
+        if (body is Grid)
+        {
+            drawingToolbar.HorizontalAlignment = HorizontalAlignment.Left;
+            drawingToolbar.Background = null;
+            drawingToolbar.BorderThickness = drawingToolbar.Padding = new Thickness(0);
+            Panel.SetZIndex(drawingToolbar,1);
+        }
+        else DockPanel.SetDock(drawingToolbar, Dock.Left);
         body.Children.Add(drawingToolbar);
         AutomationProperties.SetName(drawingToolbar, "Инструменты рисования");
         foreach (var (kind, icon, label) in new[]
