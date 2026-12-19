@@ -18,7 +18,7 @@
             </Setter>
         </Style>
         <Style x:Key="PlayerTimeline" TargetType="Slider">
-            <Setter Property="Height" Value="25"/>
+            <Setter Property="Height" Value="16"/>
             <Setter Property="FocusVisualStyle" Value="{StaticResource TerminalFocus}"/>
             <Setter Property="Template">
                 <Setter.Value>
@@ -30,7 +30,7 @@
                                     <RepeatButton Command="Slider.DecreaseLarge" Style="{StaticResource PlayerSliderTrackButton}"/>
                                 </Track.DecreaseRepeatButton>
                                 <Track.Thumb>
-                                    <Thumb Width="12" Height="19">
+                                    <Thumb Width="12" Height="14">
                                         <Thumb.Template>
                                             <ControlTemplate TargetType="Thumb">
                                                 <Border Background="{StaticResource Accent}" CornerRadius="2" Margin="1,0"/>
@@ -216,28 +216,27 @@
                     <RowDefinition Height="Auto"/>
                     <RowDefinition Height="*"/>
                 </Grid.RowDefinitions>
-                <Border Padding="10,8" Background="{StaticResource Surface}" BorderBrush="{StaticResource Outline}" BorderThickness="1">
+                <Border Padding="6,3,6,1" Background="{StaticResource Surface}" BorderBrush="{StaticResource Outline}" BorderThickness="1">
                     <StackPanel>
-                        <DockPanel>
-                            <TextBlock x:Name="RecordingLabel" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" Margin="0,0,42,0"/>
+                        <DockPanel Margin="0,0,40,0">
+                            <Button x:Name="LadderChoices" DockPanel.Dock="Right" Content="Стаканы" MinHeight="28" Margin="6,0,0,0"
+                                    Click="ChooseLadders"/>
+                            <ComboBox x:Name="GapChoices" DockPanel.Dock="Right" Width="126" MinHeight="28" DisplayMemberPath="Label"
+                                      Visibility="Collapsed" AutomationProperties.Name="Разрывы и подключение" SelectionChanged="GapChanged"/>
+                            <Button x:Name="PlayButton" MinWidth="86" MinHeight="28" Click="TogglePlay" Margin="0,0,5,0"/>
+                            <ComboBox x:Name="Speed" MinWidth="64" MinHeight="28" Margin="0,0,10,0"
+                                      AutomationProperties.Name="Скорость воспроизведения" SelectionChanged="SpeedChanged"/>
+                            <TextBlock x:Name="Position" VerticalAlignment="Center" Margin="0,0,12,0"/>
+                            <TextBlock x:Name="RecordingLabel" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"
+                                       VerticalAlignment="Center" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
                         </DockPanel>
                         <Slider x:Name="Timeline" Style="{StaticResource PlayerTimeline}" IsMoveToPointEnabled="True"
                                 SmallChange="1000000" LargeChange="10000000"
                                 AutomationProperties.Name="Позиция в записи" ValueChanged="TimelineChanged"/>
-                        <local:PlayerGapStrip x:Name="GapStrip" Height="4" Margin="6,-2,6,7" IsHitTestVisible="False"/>
-                        <WrapPanel>
-                            <Button x:Name="PlayButton" MinWidth="100" MinHeight="28" Click="TogglePlay" Margin="0,0,7,0"/>
-                            <ComboBox x:Name="Speed" MinWidth="64" MinHeight="28" Margin="0,0,10,0"
-                                      AutomationProperties.Name="Скорость воспроизведения" SelectionChanged="SpeedChanged"/>
-                            <TextBlock x:Name="Position" VerticalAlignment="Center" Margin="0,0,12,0"/>
-                            <ComboBox x:Name="GapChoices" MinWidth="154" MaxWidth="370" MinHeight="28" DisplayMemberPath="Label"
-                                      AutomationProperties.Name="Разрывы и подключение" SelectionChanged="GapChanged"/>
-                            <Button x:Name="LadderChoices" Content="Стаканы" MinHeight="28" Margin="8,0,0,0"
-                                    Click="ChooseLadders"/>
-                        </WrapPanel>
+                        <local:PlayerGapStrip x:Name="GapStrip" Height="4" Margin="6,-3,6,0" IsHitTestVisible="False"/>
                     </StackPanel>
                 </Border>
-                <Grid Grid.Row="1" Margin="0,6,0,0">
+                <Grid Grid.Row="1" Margin="0,2,0,0">
                     <Border Background="{StaticResource Plot}" BorderBrush="{StaticResource Outline}" BorderThickness="1">
                         <Grid x:Name="Ladders" ClipToBounds="True" UseLayoutRounding="False"
                               AutomationProperties.Name="Стаканы выбранных рынков"/>
@@ -247,7 +246,7 @@
                 </Grid>
             </Grid>
             <Button x:Name="OpenDrawerButton" Panel.ZIndex="1" HorizontalAlignment="Right" VerticalAlignment="Top"
-                    Margin="0,6,6,0" Padding="7,0" MinHeight="26" Content="☰" ToolTip="Запись и библиотека"
+                    Margin="0,4,6,0" Padding="5,0" MinHeight="28" Content="☰" ToolTip="Запись и библиотека"
                     AutomationProperties.Name="Открыть меню плеера" Click="OpenDrawerClick"/>
         </Grid>
     </Grid>

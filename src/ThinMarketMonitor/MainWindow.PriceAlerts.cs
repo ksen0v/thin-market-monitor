@@ -110,7 +110,8 @@ public partial class MainWindow
         if (!Equals(PriceAlertsButton.Tag, label))
         {
             PriceAlertsButton.Tag = label;
-            PriceAlertsButton.Content = Terminal.LabelWithIcon("bell", label, 5);
+            PriceAlertsButton.Content = ActualWidth < 990 ? Terminal.Icon("bell") : Terminal.LabelWithIcon("bell", label, 5);
+            PriceAlertsButton.ToolTip = last == null ? "Ценовые оповещения" : label;
         }
         PriceAlertsButton.Visibility = GridSpace.Visibility;
         PriceAlertsButton.Foreground = Terminal.Brush(last == null ? "Text" : "Accent");

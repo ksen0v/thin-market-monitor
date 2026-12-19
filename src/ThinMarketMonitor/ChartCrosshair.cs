@@ -160,6 +160,14 @@ internal sealed partial class CandlePlot
         FitAxisLabel(number, axisWidth - 7);
         double height = Math.Min(pane.Height, number.Height + 3);
         double y = Math.Clamp(at.Y - height / 2, pane.Top, Math.Max(pane.Top, pane.Bottom - height));
+        if (active == 0 && !crosshairPriceBadge.IsEmpty && crosshairPriceBadge.Left >= pane.Right &&
+            y <= crosshairPriceBadge.Bottom && y + height >= crosshairPriceBadge.Top)
+        {
+            double above = crosshairPriceBadge.Top - height - 1;
+            double below = crosshairPriceBadge.Bottom + 1;
+            y = above >= pane.Top && (at.Y <= crosshairPriceBadge.Top + crosshairPriceBadge.Height/2 ||
+                below + height > pane.Bottom) ? above : below;
+        }
         DrawCrosshairLabel(dc, number, new Rect(pane.Right, y, axisWidth, height), centered: false);
         if (active == 0 && Instrument != null && pane.Height >= ChartSurface.AlertButtonSize &&
             double.TryParse(value, NumberStyles.Float, Russian, out var price) && PriceAlert.IsPrice(price))

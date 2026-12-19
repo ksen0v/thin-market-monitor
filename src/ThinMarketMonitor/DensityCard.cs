@@ -63,6 +63,22 @@ internal sealed class DensityCard : Border
             button.Foreground = Terminal.Brush("Muted");
             actions.Children.Add(button);
         }
+        if (selectMarket == null)
+        {
+            void Reveal()
+            {
+                bool show = IsMouseOver || IsKeyboardFocusWithin;
+                foreach (var button in new[] { settings,blacklist })
+                {
+                    button.Opacity = show ? 1 : 0;
+                    button.IsHitTestVisible = show;
+                }
+            }
+            MouseEnter += (_,_) => Reveal();
+            MouseLeave += (_,_) => Reveal();
+            IsKeyboardFocusWithinChanged += (_,_) => Reveal();
+            Reveal();
+        }
         settings.Click += (_, _) => editCoin(this.levels[0].Market);
         blacklist.Click += (_, _) => blockCoin(this.levels[0].Market);
         DockPanel.SetDock(actions, Dock.Right);

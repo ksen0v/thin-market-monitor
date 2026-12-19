@@ -23,20 +23,14 @@ internal sealed class VenueSourceStrip : WrapPanel
                 caption.Children.Add(new TextBlock
                 {
                     Text = source.Segment == Segment.Spot ? "S" : "F",
-                    Margin = new Thickness(5, 0, 0, 0),
+                    Margin = new Thickness(3, 0, 0, 0),
                     FontWeight = FontWeights.SemiBold,
-                    VerticalAlignment = VerticalAlignment.Center
-                });
-                caption.Children.Add(new TextBlock
-                {
-                    Text = source.Venue.Label(),
-                    Margin = new Thickness(5, 0, 0, 0),
                     VerticalAlignment = VerticalAlignment.Center
                 });
                 var button = new Button
                 {
                     Tag = source, Content = caption, MinHeight = 25, FontSize = 11,
-                    Padding = new Thickness(6, 1, 6, 1), Margin = new Thickness(0, 0, 2, 0)
+                    Padding = new Thickness(4, 1, 4, 1), Margin = new Thickness(0, 0, 2, 0)
                 };
                 AutomationProperties.SetName(button, $"{scope} · {source.Venue.Label()} · {source.Segment}");
                 button.Click += (_, _) =>

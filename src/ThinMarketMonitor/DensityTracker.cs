@@ -26,6 +26,7 @@ internal sealed record DensityVenueRule(bool Spot = false, bool Futures = false,
 
 internal sealed class DensityOptions
 {
+    public bool VenuesVisible { get; set; } = true;
     public Dictionary<Venue, DensityVenueRule> Venues { get; set; } = [];
     public MarketSource[]? ExcludedSources { get; set; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]

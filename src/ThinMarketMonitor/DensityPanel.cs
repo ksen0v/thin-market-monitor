@@ -47,7 +47,7 @@ internal sealed class DensityPanel : DockPanel
     internal Action<Market?>? HoverMarket { get; }
     public DensityPanel(DensityOptions options, Action openSettings, Action<Market> editCoin,
         Action<Market> blockCoin, Action<Market> openInTerminal, Action selectionChanged,
-        Action<Market>? selectMarket = null, Action<Market?>? hoverMarket = null)
+        Action<Market>? selectMarket = null, Action<Market?>? hoverMarket = null, Action? saveLayout = null)
     {
         SelectMarket = selectMarket;
         HoverMarket = hoverMarket;
@@ -59,10 +59,10 @@ internal sealed class DensityPanel : DockPanel
 
         var top = Terminal.Rule(new Thickness(0, 0, 0, 1));
         top.Background = Terminal.Brush("Surface");
-        top.Padding = new Thickness(6, 4, 5, 2);
+        top.Padding = new Thickness(0, 0, 2, 0);
         var tools = new DockPanel { LastChildFill = true };
         var actions = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Top };
-        var settings = Terminal.IconButton("settings", "Настройки плотностей");
+        var settings = Terminal.IconButton("settings-nav", "Настройки плотностей");
         settings.Width = 31;
         settings.Height = 26;
         settings.Click += (_, _) => openSettings();
@@ -72,6 +72,21 @@ internal sealed class DensityPanel : DockPanel
 
         sources = new("Источник плотностей", options.SourceRule, options.CycleSource, selectionChanged);
         AutomationProperties.SetName(sources, "Источники стакана");
+        var collapse = Terminal.IconButton("listings","Скрыть выбор бирж");
+        collapse.Width = 26;
+        collapse.Height = 25;
+        collapse.VerticalAlignment = VerticalAlignment.Top;
+        collapse.Margin = new Thickness(0,0,3,0);
+        void ShowVenues()
+        {
+            sources.Visibility = options.VenuesVisible ? Visibility.Visible : Visibility.Collapsed;
+            collapse.Foreground = Terminal.Brush(options.VenuesVisible ? "Accent" : "Muted");
+            collapse.ToolTip = options.VenuesVisible ? "Скрыть выбор бирж" : "Показать выбор бирж";
+            AutomationProperties.SetName(collapse,(string)collapse.ToolTip);
+        }
+        collapse.Click += (_,_) => { options.VenuesVisible = !options.VenuesVisible; ShowVenues(); saveLayout?.Invoke(); };
+        ShowVenues();
+        tools.Children.Add(collapse);
         tools.Children.Add(sources);
         top.Child = tools;
         SetDock(top, Dock.Top);
@@ -115,7 +130,7 @@ internal sealed class DensityPanel : DockPanel
 
         int failed = venues.Sum(venue => venue.Failed);
         int limited = venues.Sum(venue => venue.Limited);
-        status.Text = venues.Length == 0 ? SelectMarket == null ? "Выберите биржу и рынок сверху." : "Ожидание доступных стаканов…" : debug
+        status.Text = venues.Length == 0 ? SelectMarket == null ? options.VenuesVisible ? "Выберите биржу и рынок сверху." : "Раскройте выбор бирж слева сверху." : "Ожидание доступных стаканов…" : debug
             ? $"Плотностей: {levels.Length:N0} · Стаканы: {venues.Sum(v => v.Sampled):N0}/{venues.Sum(v => v.Markets):N0}" +
               (pending.Length > 0 ? $" · Каталоги: {pending.Length}" : "") +
               (limited > 0 ? $" · Глубина ограничена: {limited:N0}" : "") +

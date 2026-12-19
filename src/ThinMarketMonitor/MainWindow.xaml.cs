@@ -85,10 +85,19 @@ public partial class MainWindow : Window, IDisposable
         notifications = testNotifications ?? new(settings, Dispatcher, speak: neuralVoice.Speak, openAlert: market => colibri.Open(market));
         densityMonitor = new(api);
         densityPanel = new(settings.Densities, () => ShowSettings(), market => ShowSettings(market),
-            BlockDensityCoin, market => colibri.Open(market), DensitySettingsChanged);
+            BlockDensityCoin, market => colibri.Open(market), DensitySettingsChanged, saveLayout: Save);
         DensityHost.Content = densityPanel;
         var chartFeatures = new ChartFeatures(settings, api, source => catalogs.GetValueOrDefault(source), Save);
-        SignalListingsButton.Content = Terminal.LabelWithIcon("listings", "Листинги", 5);
+        void FitNavigation()
+        {
+            bool narrow = ActualWidth < 990;
+            SignalListingsButton.Content = narrow ? Terminal.Icon("listings") : Terminal.LabelWithIcon("listings", "Листинги", 5);
+            PriceAlertsButton.MaxWidth = narrow ? 36 : Math.Max(105,(ActualWidth-700)/2);
+            PriceAlertsButton.Tag = null;
+            RefreshPriceAlertButtons();
+        }
+        SizeChanged += (_,e) => { if (e.WidthChanged) FitNavigation(); };
+        FitNavigation();
         foreach (var (button, icon, accessKey) in new[]
         {
             (SignalsButton, "signals-nav", "С"), (OverviewButton, "overview-nav", "О"),
@@ -101,7 +110,7 @@ public partial class MainWindow : Window, IDisposable
         for (int i = 0; i < cells.Length; i++)
         {
             int slot = i;
-            var cell = new ChartCell(api, i + 1, () => PickMarket(slot), Save, () => ++order, () => settings.Ruler, () => settings.FrameButtons, chartFeatures)
+            var cell = new ChartCell(api, i + 1, () => PickMarket(slot), Save, () => ++order, () => settings.Ruler, () => settings.FrameButtons, chartFeatures, compact:true)
                 { Choice = settings.Cells[i] };
             cells[i] = cell;
             cell.IndicatorLayoutChanged += () => ResizeChartGrid(this, null);
@@ -113,7 +122,7 @@ public partial class MainWindow : Window, IDisposable
             cell.BlacklistRequested += BlacklistSignalCoin;
             BindPriceAlerts(cell);
         }
-        overviewChart = new ChartCell(api, 0, null, Save, () => ++order, () => settings.Ruler, () => settings.FrameButtons, chartFeatures)
+        overviewChart = new ChartCell(api, 0, null, Save, () => ++order, () => settings.Ruler, () => settings.FrameButtons, chartFeatures, compact:true)
         {
             Choice = settings.OverviewChoice,
             PlotHeight = double.NaN
@@ -429,7 +438,8 @@ public partial class MainWindow : Window, IDisposable
         OverviewSourcesSwitch.Visibility = DrawerSwitch.Visibility = OverviewSpace.Visibility;
         if (overview) overviewSources.Refresh();
         UpdateOverviewSourcesVisibility();
-        DrawerSwitch.Content = Terminal.Icon(settings.OverviewDrawer ? "drawer-open" : "drawer-closed");
+        DrawerSwitch.Content = settings.OverviewDrawer ? "›" : "‹";
+        DrawerSwitch.FontSize = 18;
         DrawerSwitch.Foreground = Terminal.Brush(settings.OverviewDrawer ? "Accent" : "Muted");
         string drawerLabel = settings.OverviewDrawer ? "Скрыть инструменты" : "Показать инструменты";
         DrawerSwitch.ToolTip = drawerLabel;

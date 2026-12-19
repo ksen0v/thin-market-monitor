@@ -12,13 +12,15 @@ namespace ThinMarketMonitor;
 internal sealed partial class SettingsPanel : Border, IDisposable
 {
     private const int FiltersPage = 0, ModulesPage = 1, PricePage = 2, VolumePage = 3, ChartsPage = 4,
-        OverviewPage = 5, IntegrationsPage = 6, AboutPage = 7, BlacklistPage = 8, NotificationsPage = 9, InterfacePage = 10,
+        OverviewPage = 5, IntegrationsPage = 6, AboutPage = 7, BlacklistPage = 8, NotificationsPage = 9, DiagnosticsPage = 10,
         DensityPage = 11, DensityBlacklistPage = 12, DensityCoinsPage = 13, PriceAlertsPage = 14, SoundsPage = 15, PlayerPage = 16,
         PlayerRecordingPage = 17, PlayerAppearancePage = 18, PlayerTapePage = 19, PlayerTradingPage = 20;
     private const int PageCount = 21;
     private const double StandardHeight = 592;
     private readonly CancellationTokenSource stop = new();
     private readonly Grid layout = new();
+    private readonly List<(Button Header, StackPanel Body, int[] Pages)> groups = [];
+    private readonly ScrollViewer pageScroll = new() { VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
     private readonly Button[] navigation = new Button[PageCount];
     private readonly Border[] indicators = new Border[PageCount];
     private readonly FrameworkElement[] pages = new FrameworkElement[PageCount];
@@ -85,7 +87,16 @@ internal sealed partial class SettingsPanel : Border, IDisposable
 
         var header = Terminal.Rule(new Thickness(0, 0, 0, 1));
         header.Background = Terminal.Brush("Control");
-        header.Child = Terminal.DialogHeader("Настройки", "Закрыть настройки", Close);
+        var bar = Terminal.DialogHeader("Режим изменится при закрытии настроек", "Закрыть настройки", Close);
+        var mode = Switch("Режим рабочих пространств", "Стандартный", "Workspace", settings.StudioMode,
+            enabled => { settings.StudioMode = enabled; this.saveDiagnostics(); });
+        mode.Margin = new Thickness(0, 0, 14, 0);
+        bar.Children.Insert(0, mode);
+        var hint = bar.Children.OfType<TextBlock>().Single();
+        hint.Foreground = Terminal.Brush("Muted");
+        hint.FontSize = 11;
+        hint.FontWeight = FontWeights.Normal;
+        header.Child = bar;
         layout.Children.Add(header);
 
         var body = new Grid { MaxHeight = 505 };
@@ -100,27 +111,27 @@ internal sealed partial class SettingsPanel : Border, IDisposable
         rail.Child = new ScrollViewer { Content = nav, VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
             HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
         body.Children.Add(rail);
+        AddNavigationGroup(nav, "Общие", (ChartsPage, "Графики", "candles"), (IntegrationsPage, "Интеграции", "external"));
         AddNavigationGroup(nav, "Сигналы",
-            (FiltersPage, "Фильтры", "filter"), (BlacklistPage, "Чёрный список", "ban"),
             (ModulesPage, "Модули", "listings"), (PricePage, "Импульс цены", "activity"),
-            (VolumePage, "Импульс объёма", "volume"));
+            (VolumePage, "Импульс объёма", "volume"), (FiltersPage, "Фильтры", "filter"),
+            (BlacklistPage, "Чёрный список", "ban"));
         AddNavigationGroup(nav, "Обзор", (OverviewPage, "Инструменты", "overview-nav"));
         AddNavigationGroup(nav, "Плотности", (DensityPage, "Сканирование", "listings"),
             (DensityCoinsPage, "Настройки монет", "settings"), (DensityBlacklistPage, "Чёрный список", "ban"));
         AddNavigationGroup(nav, "Плеер",
-            (PlayerRecordingPage, "Запись", "play"), (PlayerPage, "Стаканы", "listings"),
-            (PlayerAppearancePage, "Внешний вид стаканов", "settings"), (PlayerTapePage, "Лента сделок", "activity"),
+            (PlayerPage, "Стаканы", "listings"), (PlayerTapePage, "Лента сделок", "activity"),
+            (PlayerRecordingPage, "Запись", "play"), (PlayerAppearancePage, "Внешний вид", "settings"),
             (PlayerTradingPage, "Учебная торговля", "volume"));
-        AddNavigationGroup(nav, "Общие",
-            (NotificationsPage, "Уведомления", "bell"), (PriceAlertsPage, "Уровни цены", "bell"),
-            (SoundsPage, "Звуки", "volume"),
-            (InterfacePage, "Интерфейс", "settings"), (ChartsPage, "Графики", "candles"),
-            (IntegrationsPage, "Интеграции", "external"), (AboutPage, "О программе", "info"));
+        AddNavigationGroup(nav, "Оповещения", (NotificationsPage, "Уведомления", "bell"),
+            (SoundsPage, "Звуки", "volume"), (PriceAlertsPage, "Уровни цены", "bell"));
+        AddNavigationGroup(nav, "Система", (DiagnosticsPage, "Диагностика", "settings"), (AboutPage, "О программе", "info"));
         var surface = new Border { Background = Terminal.Brush("Surface"), Padding = new Thickness(18, 16, 18, 16) };
         Grid.SetColumn(surface, 1);
         body.Children.Add(surface);
         var pageHost = new Grid();
-        surface.Child = new ScrollViewer { Content = pageHost, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+        pageScroll.Content = pageHost;
+        surface.Child = pageScroll;
         pages[FiltersPage] = Rules(RuleKind.Filter);
         pages[ModulesPage] = Modules();
         pages[PricePage] = Rules(RuleKind.Price);
@@ -130,7 +141,7 @@ internal sealed partial class SettingsPanel : Border, IDisposable
         pages[IntegrationsPage] = Integrations();
         pages[AboutPage] = About();
         pages[BlacklistPage] = BlacklistOptions(densities: false, () => changed(false));
-        pages[InterfacePage] = InterfaceOptions();
+        pages[DiagnosticsPage] = DiagnosticOptions();
         var saveDensityOptions = saveDensities ?? this.savePreferences;
         pages[NotificationsPage] = NotificationOptions(saveDensityOptions);
         pages[SoundsPage] = SoundOptions();
@@ -170,25 +181,26 @@ internal sealed partial class SettingsPanel : Border, IDisposable
         layout.Children.Add(footer);
         UpdateModuleNavigation();
         int openingPage = openPriceAlerts ? PriceAlertsPage :
-            densityCoin != null ? DensityCoinsPage : openPlayer ? PlayerPage : densities ? DensityPage : overview ? OverviewPage : FiltersPage;
+            densityCoin != null ? DensityCoinsPage : settings.StudioMode ? ChartsPage :
+            openPlayer ? PlayerPage : densities ? DensityPage : overview ? OverviewPage : ModulesPage;
         SelectPage(openingPage);
         UpdateDiagnostics();
-        Loaded += (_, _) =>
-        {
-            navigation[openingPage].BringIntoView();
-            navigation[openingPage].Focus();
-        };
+        Loaded += (_, _) => mode.Children.OfType<ToggleButton>().Single().Focus();
     }
 
     private void AddNavigationGroup(Panel nav, string title, params (int Index, string Text, string Icon)[] entries)
     {
         var group = new StackPanel { Margin = new Thickness(0, 0, 0, 5) };
         AutomationProperties.SetName(group, title);
-        group.Children.Add(new TextBlock
+        var header = new Button
         {
-            Text = title, Foreground = Terminal.Brush("Text"), FontSize = 11,
-            FontWeight = FontWeights.SemiBold, Margin = new Thickness(9, 3, 0, 4)
-        });
+            Style = Terminal.Style("IconButton"), MinHeight = 34, FontWeight = FontWeights.SemiBold,
+            HorizontalContentAlignment = HorizontalAlignment.Left, Padding = new Thickness(8, 3, 4, 3)
+        };
+        AutomationProperties.SetName(header, title);
+        header.Click += (_, _) => SelectPage(entries[0].Index);
+        groups.Add((header, group, entries.Select(entry => entry.Index).ToArray()));
+        nav.Children.Add(header);
         foreach (var (index, text, icon) in entries) AddNavigation(group, index, text, icon);
         nav.Children.Add(group);
     }
@@ -215,6 +227,14 @@ internal sealed partial class SettingsPanel : Border, IDisposable
     {
         EndCapture();
         currentPage = index;
+        pageScroll.ScrollToTop();
+        foreach (var group in groups)
+        {
+            bool active = group.Pages.Contains(index);
+            group.Body.Visibility = active ? Visibility.Visible : Visibility.Collapsed;
+            group.Header.Content = (active ? "⌄   " : "›   ") + AutomationProperties.GetName(group.Header);
+            group.Header.Foreground = Terminal.Brush(active ? "Accent" : "Text");
+        }
         for (int i = 0; i < pages.Length; i++)
         {
             bool selected = i == index;
@@ -233,44 +253,39 @@ internal sealed partial class SettingsPanel : Border, IDisposable
         UpdateFilterVisibility();
     }
 
-    private StackPanel InterfaceOptions()
+    private static StackPanel Switch(string name, string leftLabel, string rightLabel, bool value, Action<bool> changed)
+    {
+        var toggle = new ToggleButton { Style = Terminal.Style("WorkspaceModeSwitch") };
+        AutomationProperties.SetName(toggle,name);
+        var left = new Button { Content = leftLabel, Style = Terminal.Style("IconButton") };
+        var right = new Button { Content = rightLabel, Style = Terminal.Style("IconButton") };
+        void SelectValue(bool enabled)
+        {
+            toggle.IsChecked = enabled;
+            left.Foreground = Terminal.Brush(enabled ? "Muted" : "Accent");
+            right.Foreground = Terminal.Brush(enabled ? "Accent" : "Muted");
+            if (value == enabled) return;
+            value = enabled;
+            changed(enabled);
+        }
+        toggle.Click += (_,_) => SelectValue(toggle.IsChecked == true);
+        left.Click += (_,_) => SelectValue(false);
+        right.Click += (_,_) => SelectValue(true);
+        toggle.PreviewKeyDown += (_,e) =>
+        {
+            if (e.Key is not (Key.Left or Key.Right)) return;
+            SelectValue(e.Key == Key.Right);
+            e.Handled = true;
+        };
+        SelectValue(value);
+        return new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0,8,0,4),
+            Children = { left,toggle,right } };
+    }
+
+    private StackPanel DiagnosticOptions()
     {
         var panel = new StackPanel();
-        panel.Children.Add(Terminal.Heading("Интерфейс"));
-        StackPanel Switch(string name, string leftLabel, string rightLabel, bool value, Action<bool> changed)
-        {
-            var toggle = new ToggleButton { Style = Terminal.Style("WorkspaceModeSwitch") };
-            AutomationProperties.SetName(toggle,name);
-            var left = new Button { Content = leftLabel, Style = Terminal.Style("IconButton") };
-            var right = new Button { Content = rightLabel, Style = Terminal.Style("IconButton") };
-            void SelectValue(bool enabled)
-            {
-                toggle.IsChecked = enabled;
-                left.Foreground = Terminal.Brush(enabled ? "Muted" : "Accent");
-                right.Foreground = Terminal.Brush(enabled ? "Accent" : "Muted");
-                if (value == enabled) return;
-                value = enabled;
-                changed(enabled);
-            }
-            toggle.Click += (_,_) => SelectValue(toggle.IsChecked == true);
-            left.Click += (_,_) => SelectValue(false);
-            right.Click += (_,_) => SelectValue(true);
-            toggle.PreviewKeyDown += (_,e) =>
-            {
-                if (e.Key is not (Key.Left or Key.Right)) return;
-                SelectValue(e.Key == Key.Right);
-                e.Handled = true;
-            };
-            SelectValue(value);
-            return new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0,8,0,4),
-                Children = { left,toggle,right } };
-        }
-        panel.Children.Add(Switch("Режим рабочих пространств","Стандартный","Workspace",settings.StudioMode,
-            enabled => { settings.StudioMode = enabled; saveDiagnostics(); }));
-        panel.Children.Add(Terminal.Copy("Режим изменится при закрытии настроек."));
-        var heading = Terminal.Heading("Режим диагностики");
-        heading.Margin = new Thickness(0,16,0,0);
-        panel.Children.Add(heading);
+        panel.Children.Add(Terminal.Heading("Режим диагностики"));
         panel.Children.Add(Switch("Режим диагностики","Выключен","Включён",settings.DebugMode,enabled =>
         {
             settings.DebugMode = enabled;

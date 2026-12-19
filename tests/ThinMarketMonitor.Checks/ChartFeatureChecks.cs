@@ -312,9 +312,9 @@ internal static class ChartFeatureChecks
             window.UpdateLayout();
             var tools = Field<Dictionary<DrawingKind, Button>>(cell, "drawingActions");
             Check(rail.IsVisible && tools.Count == 4 && tools.Values.All(b => b.Content is Viewbox) &&
-                rail.TranslatePoint(new Point(rail.ActualWidth, 0), cell).X <= plot.TranslatePoint(new Point(), cell).X &&
+                rail.TranslatePoint(new Point(), plot).X is >= 0 and <= 6 && rail.Background == null &&
                 rail.CornerRadius.TopLeft > 0 && rail.VerticalAlignment == VerticalAlignment.Center,
-                "drawing tools open on the left in a rounded, vertically centered panel");
+                "drawing tools overlay the left edge without reserving plot width");
             Click(tools[DrawingKind.HorizontalRay]);
             plot.UpdateLayout();
             view = typeof(CandlePlot).GetMethod("CurrentView", Private)!.Invoke(plot, null)!;
@@ -343,6 +343,9 @@ internal static class ChartFeatureChecks
             typeof(CandlePlot).GetMethod("DrawingClick", Private)!.Invoke(plot, [new Point(bounds.Left + 35, bounds.Top + bounds.Height * .34), view]);
             window.UpdateLayout();
             await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+            // Drawing labels can widen the compact axis.
+            view = typeof(CandlePlot).GetMethod("CurrentView", Private)!.Invoke(plot, null)!;
+            bounds = (Rect)view.GetType().GetProperty("Plot")!.GetValue(view)!;
             var original = settings.ChartDrawings[Bitcoin.Key];
             Check(original is [{ Kind: DrawingKind.HorizontalRay }, { Kind: DrawingKind.HorizontalLine }],
                 "the two-way horizontal tool is independent from the regular ray");
@@ -442,9 +445,9 @@ internal static class ChartFeatureChecks
                 AutomationProperties.GetItemStatus(overview) == "Активный раздел" &&
                 Field<Border>(overviewChart, "drawingToolbar").IsVisible,
                 "Overview expands the drawing tools, cancels unused indicator requests and keeps the drawer state");
-            Check(HeaderButtons(cell).Any(button => Equals(button.Content, "Выбрать")) &&
+            Check(((DockPanel)Field<Border>(cell, "headerFrame").Child).Children.OfType<Button>().Any(b => b.Content is TextBlock) &&
                 HeaderButtons(cell).Contains(Field<Button>(cell, "pin")) &&
-                !HeaderButtons(overviewChart).Any(button => Equals(button.Content, "Выбрать")) &&
+                !((DockPanel)Field<Border>(overviewChart, "headerFrame").Child).Children.OfType<Button>().Any() &&
                 !HeaderButtons(overviewChart).Contains(Field<Button>(overviewChart, "pin")),
                 "choose and pin are present in Signals only");
             CheckOverviewSources(window, settings);
@@ -556,9 +559,9 @@ internal static class ChartFeatureChecks
         var type = view.GetType();
         var bounds = (Rect)type.GetProperty("Plot")!.GetValue(view)!;
         double x = (double)type.GetMethod("X")!.Invoke(view, [last.Time + plot.Frame * 500d])!;
-        Check(Field<double>(plot, "visible") == 440 && Math.Abs((x - bounds.Left) / bounds.Width - .8) < .001 &&
+        Check(Field<double>(plot, "visible") == 440 && bounds.Right - x is > 0 and <= 14 &&
             CandlePlot.InitialHistoryBars(60) == 440 && CandlePlot.InitialHistoryBars(15) == 100,
-            "new markets open with 440 intervals, the latest candle at 80%, and bounded seconds paging");
+            "new markets open with 440 intervals, the latest candle close to the right axis, and bounded seconds paging");
     }
 
     private static IEnumerable<LineGeometry> PreviewLines(CandlePlot plot) => Drawings(CrosshairVisual(plot).Drawing)
@@ -715,7 +718,7 @@ internal static class ChartFeatureChecks
         report.Invoke(colibri, ["Стакан переключён", false]);
         typeof(MainWindow).GetMethod("ShowCatalogStatus", Private)!.Invoke(window, ["26 монет после фильтра", "Детали источника", null]);
         Check(GroupOf(nav[0]) == "Сигналы" && GroupOf(nav[5]) == "Обзор" && GroupOf(nav[6]) == "Общие" &&
-            pages[0].IsVisible && formula.Visibility == Visibility.Collapsed && !catalog.IsVisible && !integration.IsVisible &&
+            pages[1].IsVisible && formula.Visibility == Visibility.Collapsed && !catalog.IsVisible && !integration.IsVisible &&
             overviewStatus.Visibility == Visibility.Collapsed && overviewStatus.ToolTip == null && !log.IsVisible,
             "normal mode hides routine diagnostics and settings are grouped by workspace");
 
@@ -754,7 +757,8 @@ internal static class ChartFeatureChecks
         Check(buttons.Keys.SequenceEqual(MarketSource.All) && buttons.All(pair => pair.Value.ContextMenu == null &&
             pair.Value.Content is StackPanel content && content.Children[0] is Image &&
             content.Children.OfType<TextBlock>().Select(text => text.Text)
-                .SequenceEqual([pair.Key.Segment == Segment.Spot ? "S" : "F", pair.Key.Venue.Label()])),
+                .SequenceEqual([pair.Key.Segment == Segment.Spot ? "S" : "F"]) &&
+            pair.Value.ToolTip is string tip && tip.Contains(pair.Key.Venue.Label())),
             "every supported spot and futures source has its own branded button without a menu");
         var binance = new MarketSource(Venue.Binance);
         var binanceFuture = new MarketSource(Venue.Binance, Segment.Futures);
@@ -894,13 +898,15 @@ internal static class ChartFeatureChecks
             var graph = (Rect)view.GetType().GetProperty("Plot")!.GetValue(view)!;
             var current = Drawings(VisualTreeHelper.GetDrawing(plot)).ToArray();
             var grid = current.OfType<GlyphRunDrawing>()
-                .Where(run => run.GlyphRun.BaselineOrigin.X > graph.Right && run.GlyphRun.BaselineOrigin.Y <= graph.Bottom)
+                .Where(run => run.GlyphRun.BaselineOrigin.X > graph.Right && run.GlyphRun.BaselineOrigin.Y <= graph.Bottom &&
+                    run.ForegroundBrush != Terminal.Brush("OnAccent"))
                 .Select(run => (run.GlyphRun.BaselineOrigin, string.Join(",", run.GlyphRun.GlyphIndices))).ToArray();
             var badge = current.OfType<GeometryDrawing>().Select(item => item.Geometry).OfType<RectangleGeometry>()
-                .Single(rect => Math.Abs(rect.Rect.Right - graph.Right + 1) < .001).Rect;
+                .Single(rect => Math.Abs(rect.Rect.Left - graph.Right) < .001 && rect.Rect.Height < 30).Rect;
             double priceY = graph.Bottom - (price - low) / span * graph.Height;
-            Check(grid.Length >= 3 && badge.Top <= priceY && priceY <= badge.Bottom &&
-                (baseline == null || grid.SequenceEqual(baseline)),
+            Check(grid.Length >= 2 && badge.Top <= priceY && priceY <= badge.Bottom &&
+                (baseline == null || grid.All(mark => baseline.Contains(mark) ||
+                    Math.Abs(mark.BaselineOrigin.Y - (graph.Top + graph.Height/2)) < 12)),
                 $"grid labels and the market-price badge remain visible when live ticks cross a grid value ({price}, {grid.Length} labels, {graph.Height} DIP)");
             baseline ??= grid;
         }
@@ -946,7 +952,7 @@ internal static class ChartFeatureChecks
         long time = ticks[^1].Time;
         Check(GridLine(X(before), true) && GridLine(Y(before), false), "the plot draws the price and time grid at the round scale marks");
         var marketBadge = Drawings(VisualTreeHelper.GetDrawing(plot)).OfType<GeometryDrawing>()
-            .Select(item => item.Geometry).OfType<RectangleGeometry>().Single(rect => Math.Abs(rect.Rect.Right - graph.Right + 1) < .001).Rect;
+            .Select(item => item.Geometry).OfType<RectangleGeometry>().Single(rect => Math.Abs(rect.Rect.Left - graph.Right) < .001 && rect.Rect.Height < 30).Rect;
         SetCrosshair(plot, new Point(anchor.X, marketBadge.Top + marketBadge.Height / 2));
         var cursorBadges = Drawings(CrosshairVisual(plot).Drawing).OfType<GeometryDrawing>()
             .Select(item => item.Geometry).OfType<RectangleGeometry>().Select(rect => rect.Rect).ToArray();

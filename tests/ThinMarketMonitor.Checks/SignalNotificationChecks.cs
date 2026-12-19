@@ -356,10 +356,18 @@ internal static class SignalNotificationChecks
         {
             window.Show();
             window.UpdateLayout();
-            var sections = Visuals(panel).OfType<StackPanel>().Where(item => AutomationProperties.GetName(item) == "Общие").Single();
+            var mode = Visuals(panel).OfType<System.Windows.Controls.Primitives.ToggleButton>()
+                .Single(item => AutomationProperties.GetName(item) == "Режим рабочих пространств");
+            var alerts = Visuals(panel).OfType<Button>().Single(item => AutomationProperties.GetName(item) == "Оповещения");
+            Check(mode.IsVisible && mode.TranslatePoint(new Point(), panel).Y < alerts.TranslatePoint(new Point(), panel).Y,
+                "mode switch is above the settings groups");
+            alerts.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            window.UpdateLayout();
+            var sections = Visuals(panel).OfType<StackPanel>().Single(item => AutomationProperties.GetName(item) == "Оповещения");
+            Check(sections.IsVisible && mode.IsVisible, "opening notifications keeps the mode switch visible");
             var general = Visuals(sections).OfType<Button>().ToDictionary(AutomationProperties.GetName);
             Check(general.ContainsKey("Уведомления") && general.ContainsKey("Уровни цены") && general.ContainsKey("Звуки"),
-                "notifications and sound controls are under the shared settings group");
+                "notifications and sound controls are under the alerts group");
             general["Звуки"].RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             window.UpdateLayout();
             var sliders = Visuals(panel).OfType<Slider>().Where(item => item.IsVisible).ToDictionary(AutomationProperties.GetName);

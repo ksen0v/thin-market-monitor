@@ -565,9 +565,10 @@ internal sealed partial class PlayerPanel : UserControl, IDisposable
         internalPosition = false;
         var choices = entry.Index.Gaps.Select(gap => new GapRow(
             $"{ElapsedLabel(gap.From)}  {entry.Info.Markets[gap.Market].Market.Source.Label}  {FeedLabel(gap.Feed)}  {gap.Reason}", gap.From));
-        GapChoices.ItemsSource = new[] { new GapRow($"Разрывы и подключение ({entry.Index.Gaps.Length})", null) }.Concat(choices).ToArray();
+        GapChoices.ItemsSource = new[] { new GapRow($"Разрывы ({entry.Index.Gaps.Length})", null) }.Concat(choices).ToArray();
         GapChoices.SelectedIndex = 0;
-        GapChoices.IsEnabled = entry.Index.Gaps.Length != 0;
+        GapChoices.Visibility = entry.Index.Gaps.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        GapStrip.Visibility = entry.Index.Gaps.Length > 0 || entry.Index.EndReason != null ? Visibility.Visible : Visibility.Collapsed;
         GapStrip.Show(entry.Index, entry.Index.EndReason != null);
         position = 0;
         UpdatePosition(entry, 0);

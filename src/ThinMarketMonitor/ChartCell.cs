@@ -88,12 +88,11 @@ internal sealed partial class ChartCell : Border
         {
             select = new Button
             {
-                Content = "Выбрать", Style = Terminal.Style("IconButton"), Padding = new Thickness(6, 1, 6, 1),
-                Background = Terminal.Brush("Control"), BorderBrush = Terminal.Brush("Outline"), FontSize = 11
+                Content = label, Style = Terminal.Style("IconButton"), Padding = new Thickness(1,0,1,0),
+                Cursor = Cursors.Hand, HorizontalContentAlignment = HorizontalAlignment.Left, ToolTip = "Выбрать инструмент"
             };
             AutomationProperties.SetName(select, $"Выбрать инструмент · ячейка {number}");
             select.Click += (_, _) => choose();
-            actions.Children.Add(select);
         }
         pin.Click += (_, _) => { SetPinned(Choice?.Pinned != true); save(); };
         clear.Click += (_, _) =>
@@ -110,12 +109,10 @@ internal sealed partial class ChartCell : Border
         blacklist.Visibility = number > 0 ? Visibility.Visible : Visibility.Collapsed;
         blacklist.Margin = new Thickness(2, 0, 0, 0);
         blacklist.Click += (_, _) => { if (market != null) BlacklistRequested?.Invoke(market); };
-        actions.Children.Add(blacklist);
         pin.Margin = clear.Margin = new Thickness(2, 0, 0, 0);
         if (number > 0)
         {
             actions.Children.Add(pin);
-            actions.Children.Add(clear);
         }
         DockPanel.SetDock(actions, Dock.Right);
         header.Children.Add(actions);
@@ -123,7 +120,7 @@ internal sealed partial class ChartCell : Border
         header.Children.Add(signalIcon);
         label.VerticalAlignment = VerticalAlignment.Center;
         label.Margin = new Thickness(0, 0, 7, 0);
-        header.Children.Add(label);
+        header.Children.Add((UIElement?)select ?? label);
         DockPanel.SetDock(headerFrame, Dock.Top);
         var commandBar = new DockPanel();
         Panel chartBody = compact ? new Grid() : new DockPanel();
@@ -131,7 +128,13 @@ internal sealed partial class ChartCell : Border
         ConfigureChartTools(commandBar, chartBody, features);
         commandBar.Children.Add(frameBar);
         DockPanel.SetDock(detail, Dock.Bottom);
-        if (compact)
+        if (compact && choose != null)
+        {
+            DockPanel.SetDock(commandBar,Dock.Right);
+            header.Children.Insert(1,commandBar);
+            layout.Children.Add(headerFrame);
+        }
+        else if (compact)
         {
             headerFrame.BorderThickness = new Thickness(0);
             var controls = new WrapPanel { Children = { headerFrame,commandBar } };
@@ -158,7 +161,30 @@ internal sealed partial class ChartCell : Border
             VerticalScrollBarVisibility = number == 0 ? ScrollBarVisibility.Hidden : ScrollBarVisibility.Auto, Focusable = false
         };
         chartBody.Children.Add(chartViewport);
+        if (number > 0)
+        {
+            var hover = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right,
+                VerticalAlignment = VerticalAlignment.Top, Background = Terminal.Brush("Surface"), Children = { blacklist,clear } };
+            if (chartBody is Grid)
+            {
+                Panel.SetZIndex(hover,2);
+                chartBody.Children.Add(hover);
+                void Reveal()
+                {
+                    bool show = IsMouseOver || hover.IsKeyboardFocusWithin;
+                    hover.Opacity = show ? 1 : 0;
+                    hover.IsHitTestVisible = show;
+                }
+                MouseEnter += (_,_) => Reveal();
+                MouseLeave += (_,_) => Reveal();
+                hover.IsKeyboardFocusWithinChanged += (_,_) => Reveal();
+                Reveal();
+            }
+            else actions.Children.Add(hover);
+        }
         layout.Children.Add(chartBody);
+        if (compact && !overview)
+            SizeChanged += (_,e) => { if (e.WidthChanged) UpdateFrames(); };
         UpdateHeader();
         UpdateFrames();
     }
@@ -253,7 +279,7 @@ internal sealed partial class ChartCell : Border
         label.FontWeight = market == null ? FontWeights.Normal : FontWeights.SemiBold;
         if (market == null)
         {
-            label.Text = Choice?.Key ?? "Свободная ячейка";
+            label.Text = Choice?.Key ?? (overview ? "Выберите инструмент" : "+ Инструмент");
         }
         else
         {
@@ -337,6 +363,11 @@ internal sealed partial class ChartCell : Border
     {
         frameBar.Children.Clear();
         var shortcuts = frameButtons();
+        if (!overview && plot.Compact && ActualWidth > 0)
+        {
+            int limit = Math.Max(0, (int)((ActualWidth - 250) / 34));
+            if (shortcuts.Length > limit) shortcuts = limit == 0 ? [] : shortcuts.Take(limit).ToArray();
+        }
         foreach (int value in shortcuts)
             Add(value, frameBar);
         var more = Terminal.IconButton("chevron", "Все таймфреймы");
@@ -568,7 +599,8 @@ internal sealed partial class CandlePlot : FrameworkElement
             double price = candles[^1].Close;
             int digits = Instrument?.PriceTick is > 0m and decimal tick
                 ? ChartAxis.PriceLabel(price,(double)tick).Length : price.ToString("G9",Russian).Length;
-            double width = 8 + Math.Clamp(digits,4,8) * 6.5;
+            double width = 8 + Math.Clamp(digits,6,9) * 6.5;
+            if (drawings.Length != 0 || priceAlertLevels.Length != 0) width = Math.Max(width,60);
             return Math.Min(ActualWidth*.44,Math.Ceiling(width));
         }
     }
@@ -744,7 +776,7 @@ internal sealed partial class CandlePlot : FrameworkElement
             dc.DrawRectangle(accent, null, priceBadge);
             dc.PushClip(new RectangleGeometry(priceBadge));
             double available = priceBadge.Width - 6;
-            if (!Compact && priceLabel.Width > available)
+            if (priceLabel.Width > available && (!Compact || priceLabel.Width * 7 / 11 > available))
                 priceLabel = Text(lastPrice.ToString("G6", Russian), onAccent);
             FitAxisLabel(priceLabel, available);
             dc.DrawText(priceLabel, new Point(priceBadge.Right - priceLabel.Width - 3, priceBadge.Top + (priceBadge.Height - priceLabel.Height) / 2));
