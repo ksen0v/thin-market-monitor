@@ -250,8 +250,9 @@ public partial class MainWindow
                         table.Columns[2].GetCellContent(table.Items[0]) is not Image { Source: not null } ||
                         table.Columns[6].GetCellContent(table.Items[0]) is not System.Windows.Controls.Button))
                         throw new InvalidOperationException("Movement icons are missing.");
-                    if (table.ActualWidth > 0 && table.Columns.Sum(c => c.ActualWidth) > table.ActualWidth+1)
-                        throw new InvalidOperationException("Initial columns exceed the panel width.");
+                    double columnsWidth = table.Columns.Sum(c => c.ActualWidth);
+                    if (table.ActualWidth > 0 && columnsWidth > table.ActualWidth + 1)
+                        throw new InvalidOperationException($"{Kind} columns exceed the panel width ({columnsWidth:F1} > {table.ActualWidth:F1}).");
                     void Click(FrameworkElement element) => element.RaiseEvent(new MouseButtonEventArgs(
                         Mouse.PrimaryDevice,0,MouseButton.Left) { RoutedEvent = Mouse.PreviewMouseDownEvent });
                     if (Kind == TileKind.Moves)

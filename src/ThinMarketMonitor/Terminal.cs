@@ -92,14 +92,7 @@ internal static class Terminal
         return button;
     }
 
-    public static FrameworkElement VenueLogo(Venue venue, double size) =>
-        venue.PlayerOnly() ? new Border
-        {
-            Width = size, Height = size, VerticalAlignment = VerticalAlignment.Center, Background = Brush("AccentSurface"),
-            Child = new TextBlock { Text = venue == Venue.Aster ? "A" : "B", FontSize = size * .72,
-                FontWeight = FontWeights.SemiBold, Foreground = Brush("Accent"), HorizontalAlignment = HorizontalAlignment.Center,
-                VerticalAlignment = VerticalAlignment.Center }
-        } : Logo(VenueLogoSource(venue), size);
+    public static FrameworkElement VenueLogo(Venue venue, double size) => Logo(VenueLogoSource(venue), size);
 
     public static ImageSource VenueLogoSource(Venue venue) =>
         AssetLogoSource((venue == Venue.Alpha ? Venue.Binance : venue).ToString().ToLowerInvariant());

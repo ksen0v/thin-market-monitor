@@ -302,6 +302,7 @@ public partial class MainWindow
 
         private void Mount(TileOptions o, bool initial = false)
         {
+            if (initial && canvas.ActualWidth <= 0) host.UpdateLayout();
             hint.Visibility = Visibility.Collapsed;
             var t = new Tile(this, o);
             tiles.Add(t);

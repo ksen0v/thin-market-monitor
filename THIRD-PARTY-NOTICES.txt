@@ -113,3 +113,8 @@ ru_RU-dmitri-medium Piper voice from their upstream releases on request.
 Runtime and component sources: https://github.com/rhasspy/piper/tree/2023.11.14-2
 Voice and model card: https://huggingface.co/rhasspy/piper-voices/tree/2f8dbe0/ru/ru_RU/dmitri/medium
 The model card credits the Nabu Casa voice dataset (CC0).
+
+Aster and BitMart logos
+Used to identify the corresponding exchanges. The marks belong to their owners.
+Aster roundel: https://docs.asterdex.com/resources/media-kit
+BitMart app icon: https://apps.apple.com/app/id1396382871

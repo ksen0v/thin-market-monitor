@@ -557,11 +557,13 @@ public partial class MainWindow : Window, IDisposable
 
     internal void SmokeTestLayout()
     {
+        foreach (var venue in Enum.GetValues<Venue>()) _ = Terminal.VenueLogoSource(venue);
         UpdateLayout();
         int original = settings.Grid;
         bool overview = settings.Overview;
         bool density = settings.DensityWorkspace;
         bool player = playerWorkspace;
+        double originalWidth = Width;
         double originalHeight = Height;
         try
         {
@@ -629,6 +631,7 @@ public partial class MainWindow : Window, IDisposable
             UpdateLayout();
             if (!GridSpace.IsVisible || PlayerHost.IsVisible)
                 throw new InvalidOperationException("The market player did not return to signals.");
+            Width = Math.Min(960, originalWidth);
             settings.StudioMode = true;
             SwitchStudio();
             foreach (var kind in Enum.GetValues<TileKind>()) studio!.Add(kind);
@@ -642,6 +645,7 @@ public partial class MainWindow : Window, IDisposable
         }
         finally
         {
+            Width = originalWidth;
             Height = originalHeight;
             settings.Grid = original;
             settings.Overview = overview;
