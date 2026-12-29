@@ -107,13 +107,7 @@ internal sealed partial class ChartCell
         else DockPanel.SetDock(drawingToolbar, Dock.Left);
         body.Children.Add(drawingToolbar);
         AutomationProperties.SetName(drawingToolbar, "Инструменты рисования");
-        foreach (var (kind, icon, label) in new[]
-        {
-            (DrawingKind.HorizontalRay, "horizontal-ray", "Горизонтальный луч"),
-            (DrawingKind.HorizontalLine, "horizontal-line", "Горизонтальная линия в обе стороны"),
-            (DrawingKind.Ray, "trend-ray", "Наклонный луч"),
-            (DrawingKind.Segment, "segment", "Отрезок")
-        })
+        foreach (var (kind, icon, label) in DrawingTools)
         {
             var button = Terminal.IconButton(icon, label);
             button.Width = 26;
@@ -134,6 +128,20 @@ internal sealed partial class ChartCell
 
         bool UsesOptions(string key, bool overviewScope) =>
             overviewScope == overview && market != null && (overview || market.Key == key);
+    }
+
+    internal static IReadOnlyList<(DrawingKind Kind, string Icon, string Label)> DrawingTools { get; } =
+    [
+        (DrawingKind.HorizontalRay, "horizontal-ray", "Горизонтальный луч"),
+        (DrawingKind.HorizontalLine, "horizontal-line", "Горизонтальная линия в обе стороны"),
+        (DrawingKind.Ray, "trend-ray", "Наклонный луч"),
+        (DrawingKind.Segment, "segment", "Отрезок")
+    ];
+
+    internal void ArmDrawing(DrawingKind kind)
+    {
+        SetDrawingToolbar(true);
+        if (plot.CurrentDrawingTool != kind) plot.BeginDrawing(kind);
     }
 
     private bool DrawingToolbarExpanded => drawingToolbar?.Visibility == Visibility.Visible;

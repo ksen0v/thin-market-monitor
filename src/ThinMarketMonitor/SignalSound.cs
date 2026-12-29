@@ -42,6 +42,14 @@ internal static class SignalSound
         new(SignalTone.Bass, "Бас"), new(SignalTone.Trio, "Три ноты")
     ];
 
+    public static readonly IReadOnlyList<SignalToneOption> PriceAlertOptions =
+    [
+        .. Options,
+        new(SignalTone.AlarmChime, "Звонок · 3 с"),
+        new(SignalTone.AlarmPulse, "Сигнал · 5 с"),
+        new(SignalTone.AlarmRing, "Тревога · 7 с")
+    ];
+
     public static void Play(SignalTone tone, int volume, CancellationToken ct)
     {
         if (volume == 0 || ct.IsCancellationRequested) return;
@@ -122,6 +130,7 @@ internal static class SignalSound
 
     internal static MemoryStream CreateWave(SignalTone tone, int volume = 100)
     {
+        bool alarm = tone is SignalTone.AlarmChime or SignalTone.AlarmPulse or SignalTone.AlarmRing;
         (int Hertz, int Milliseconds)[] notes = tone switch
         {
             SignalTone.Bell => [(880, 250)],
@@ -133,6 +142,9 @@ internal static class SignalSound
             SignalTone.Bass => [(247, 210), (196, 180)],
             SignalTone.Trio => [(523, 90), (659, 90), (784, 220)],
             SignalTone.Soft => [(480, 220)],
+            SignalTone.AlarmChime => Repeat([(995, 250), (0, 100), (1290, 300), (0, 100)], 4),
+            SignalTone.AlarmPulse => Repeat([(1050, 210), (0, 100), (1050, 210), (0, 100), (1450, 260), (0, 120)], 5),
+            SignalTone.AlarmRing => Repeat([(1120, 420), (0, 80), (1500, 420), (0, 80)], 7),
             _ => throw new ArgumentOutOfRangeException(nameof(tone))
         };
         const int sampleRate = 24000, bytesPerSample = 2;
@@ -153,21 +165,28 @@ internal static class SignalSound
         writer.Write("data"u8);
         writer.Write(dataLength);
 
+        double gain = short.MaxValue * (alarm ? 0.65 : 0.22) * (volume / 100d);
         foreach (var note in notes)
         {
             int samples = note.Milliseconds * sampleRate / 1000;
             for (int i = 0; i < samples; i++)
             {
                 double phase = Math.Tau * note.Hertz * i / sampleRate;
-                double envelope = Math.Min(1, i / 180.0) * Math.Pow(1.0 - i / (double)samples, 1.5);
+                double envelope = Math.Min(1, i / 180.0) * (alarm
+                    ? Math.Min(1, (samples - 1 - i) / 480.0)
+                    : Math.Pow(1.0 - i / (double)samples, 1.5));
                 double sample = Math.Sin(phase);
                 if (tone == SignalTone.Bell) sample = sample * 0.75 + Math.Sin(2.25 * phase) * 0.25;
-                writer.Write((short)(short.MaxValue * 0.22 * (volume / 100d) * envelope * sample));
+                if (alarm) sample = sample * 0.78 + Math.Sin(2.0 * phase) * 0.16 + Math.Sin(3.0 * phase) * 0.06;
+                writer.Write((short)(gain * envelope * sample));
             }
         }
 
         writer.Flush();
         stream.Position = 0;
         return stream;
+
+        static (int Hertz, int Milliseconds)[] Repeat((int Hertz, int Milliseconds)[] pattern, int count) =>
+            Enumerable.Repeat(pattern, count).SelectMany(notes => notes).ToArray();
     }
 }

@@ -190,10 +190,9 @@ internal sealed partial class CandlePlot
 
     private static Pen CrosshairPen()
     {
-        var brush = Terminal.Brush("Muted").CloneCurrentValue();
-        brush.Opacity = .72;
-        var pen = new Pen(brush, 1) { DashStyle = new DashStyle([2.5, 3.5], 0), DashCap = PenLineCap.Flat };
-        pen.Freeze();
-        return pen;
+        var brush = new SolidColorBrush { Opacity = .72 };
+        System.Windows.Data.BindingOperations.SetBinding(brush, SolidColorBrush.ColorProperty,
+            new System.Windows.Data.Binding("Color") { Source = Terminal.Brush("Muted") });
+        return new Pen(brush, 1) { DashStyle = new DashStyle([2.5, 3.5], 0), DashCap = PenLineCap.Flat };
     }
 }

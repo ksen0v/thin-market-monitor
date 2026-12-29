@@ -27,9 +27,9 @@ internal sealed class DensityMonitor(ExchangeApi api) : IDisposable
         if (disposed) return;
         var sources = options.EnabledSources();
         foreach (var (source, catalog) in catalogs)
-            if (catalog.Error == null) lastCatalogs[source] = catalog;
+            if (catalog.HasSnapshot) lastCatalogs[source] = catalog;
         DensityMarketExclusion[] automatic = options.HiddenKinds == MarketKind.None ? [] : sources
-            .SelectMany(source => catalogs.GetValueOrDefault(source) is { Error: null } catalog ? catalog.Markets : [])
+            .SelectMany(source => catalogs.GetValueOrDefault(source) is { HasSnapshot: true } catalog ? catalog.Markets : [])
             .Select(market => new DensityMarketExclusion(market, options.ExcludedKinds(market)))
             .Where(entry => entry.Reasons != MarketKind.None)
             .DistinctBy(entry => entry.Market.Key, StringComparer.Ordinal)

@@ -36,8 +36,8 @@ internal sealed partial class OverviewPanel
         return brush;
     }
 
-    private static Brush ColorBrush(BookmarkColor color) => bookmarkColors[color];
-    private static string ColorName(BookmarkColor color) => color switch
+    internal static Brush ColorBrush(BookmarkColor color) => bookmarkColors[color];
+    internal static string ColorName(BookmarkColor color) => color switch
     {
         BookmarkColor.Gold => "Золотая", BookmarkColor.Green => "Зелёная", BookmarkColor.Blue => "Голубая",
         BookmarkColor.Pink => "Розовая", _ => "Фиолетовая"

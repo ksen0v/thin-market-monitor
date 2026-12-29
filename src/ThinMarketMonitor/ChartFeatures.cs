@@ -76,14 +76,14 @@ internal sealed class ChartFeatures(Settings settings, ExchangeApi api, Func<Mar
     public async Task<Catalog> Futures(Venue venue, CancellationToken ct)
     {
         var source = new MarketSource(venue, Segment.Futures);
-        if (currentCatalog(source) is { Error: null } known) return known;
+        if (currentCatalog(source) is { HasSnapshot: true } known) return known;
         var cache = catalogs.GetOrAdd(venue, _ => new());
         await cache.Gate.WaitAsync(ct);
         try
         {
             long age = Environment.TickCount64 - cache.AsOf;
             if (cache.Value != null && age < (cache.Value.Error == null ? 900_000 : 60_000)) return cache.Value;
-            cache.Value = await api.LoadCatalog(source, ct);
+            cache.Value = (await api.LoadCatalog(source, ct)).ReuseSnapshot(cache.Value);
             cache.AsOf = Environment.TickCount64;
             return cache.Value;
         }

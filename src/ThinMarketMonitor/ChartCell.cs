@@ -695,7 +695,7 @@ internal sealed partial class CandlePlot : FrameworkElement
     private View? CurrentView()
     {
         if (ActualWidth < 100 || ActualHeight < 48 || candles.Length == 0) return null;
-        double right = ActualWidth - (Compact ? CompactAxisWidth : ActualWidth < 160 ? 46 : 70);
+        double right = PlotRight;
         var paneHeights = indicators is { Interest.Length: > 0 } ? MeasurePanes(ActualHeight) : null;
         double left = Compact ? 2 : Left;
         var rect = new Rect(left, Top, right - left, paneHeights?[0] ?? ActualHeight - Top - TimeAxisHeight);
@@ -717,6 +717,8 @@ internal sealed partial class CandlePlot : FrameworkElement
         double margin = Math.Max((high - low) * 0.08, high * 0.00015);
         return new(rect, start, end, low - margin, high + margin, paneHeights);
     }
+
+    private double PlotRight => ActualWidth - (Compact ? CompactAxisWidth : ActualWidth < 160 ? 46 : 70);
 
     protected override void OnRender(DrawingContext dc)
     {
@@ -874,7 +876,7 @@ internal sealed partial class CandlePlot : FrameworkElement
             Start(Operation.InterestPan, at, interest == null ? view with { Plot = pane.Graph } : InterestView(view, pane, interest.Scale),
                 MouseButton.Left, interest);
         }
-        else if (at.X >= view.Plot.Right && at.Y >= view.Plot.Top && at.Y <= view.Plot.Bottom)
+        else if (OnPriceScale(at, view))
         {
             if (clickCount == 2)
             {
@@ -883,7 +885,7 @@ internal sealed partial class CandlePlot : FrameworkElement
             }
             else Start(Operation.Price, at, view, MouseButton.Left);
         }
-        else if (at.Y >= view.Plot.Bottom && at.X <= view.Plot.Right) Start(Operation.Time, at, view, MouseButton.Left);
+        else if (OnTimeScale(at, view)) Start(Operation.Time, at, view, MouseButton.Left);
         else return false;
         return true;
     }
@@ -928,6 +930,8 @@ internal sealed partial class CandlePlot : FrameworkElement
     protected override void OnMouseMove(MouseEventArgs e)
     {
         Point point = e.GetPosition(this);
+        var cursor = ScaleCursor(point) ?? (CurrentDrawingTool.HasValue ? Cursors.Cross : null);
+        if (Cursor != cursor) SetCurrentValue(CursorProperty, cursor);
         if (drag is not { } move)
         {
             SetCrosshairPosition(IsMouseCaptured ? null : point);
@@ -935,6 +939,23 @@ internal sealed partial class CandlePlot : FrameworkElement
             return;
         }
         MoveGesture(move, point);
+    }
+
+    private static bool OnPriceScale(Point at, View view) =>
+        at.X >= view.Plot.Right && at.Y >= view.Plot.Top && at.Y <= view.Plot.Bottom;
+
+    private bool OnTimeScale(Point at, View view) =>
+        at.Y >= ActualHeight - TimeAxisHeight && at.X <= view.Plot.Right;
+
+    internal Cursor? ScaleCursor(Point at)
+    {
+        if (drag?.Mode == Operation.Time) return Cursors.SizeWE;
+        if (drag?.Mode is Operation.Price or Operation.InterestPrice) return Cursors.SizeNS;
+        if (drag != null || candles.Length == 0 || ActualWidth < 100 || ActualHeight < 48) return null;
+        if (at.X < PlotRight) return at.Y >= ActualHeight - TimeAxisHeight ? Cursors.SizeWE : null;
+        if (CurrentView() is not { } view) return null;
+        if (OnTimeScale(at, view)) return Cursors.SizeWE;
+        return OnPriceScale(at, view) || InterestPaneAt(at, view, axisOnly: true) != null ? Cursors.SizeNS : null;
     }
 
     private void MoveGesture(Drag move, Point point)

@@ -509,6 +509,7 @@ internal static class ChartFeatureChecks
                 "a different market shows its own annotations and indicator setup");
             plot.Set(bars);
             CheckInitialViewport(plot, bars[^1]);
+            CheckWorkspaceDrawingShortcuts(window, settings, bars);
 
             void ToggleOverview(string caption)
             {
@@ -546,6 +547,41 @@ internal static class ChartFeatureChecks
         static void ClickMenu(MenuItem item) => item.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
     }
 
+    private static void CheckWorkspaceDrawingShortcuts(MainWindow window, Settings settings, Candle[] bars)
+    {
+        settings.StudioMode = true;
+        typeof(MainWindow).GetMethod("SwitchStudio", Private)!.Invoke(window, null);
+        var studio = Field<object>(window, "studio");
+        studio.GetType().GetMethod("Add", Private)!.Invoke(studio, [TileKind.Chart]);
+        var chart = ((IEnumerable<ChartCell>)studio.GetType().GetProperty("Charts")!.GetValue(studio)!).Single();
+        chart.Assign(Bitcoin with { Contract = Bitcoin.Contract! with { Streaming = false } }, false);
+        chart.Plot.Set(bars);
+        window.UpdateLayout();
+        chart.Plot.Focus();
+        Check(Press(Key.L) && chart.Plot.CurrentDrawingTool == DrawingKind.HorizontalRay,
+            "L arms the horizontal ray on the Workspace chart");
+        var view = typeof(CandlePlot).GetMethod("CurrentView", Private)!.Invoke(chart.Plot, null)!;
+        var bounds = (Rect)view.GetType().GetProperty("Plot")!.GetValue(view)!;
+        var point = new Point(bounds.Left + bounds.Width / 2, bounds.Top + bounds.Height / 2);
+        Check(chart.Plot.ScaleCursor(point) == null &&
+            chart.Plot.ScaleCursor(new Point(bounds.Right + 1, point.Y)) == Cursors.SizeNS &&
+            chart.Plot.ScaleCursor(new Point(point.X, chart.Plot.ActualHeight - 2)) == Cursors.SizeWE,
+            "the plot and both scales use distinct cursor regions");
+        var drawingCount = Field<ChartDrawing[]>(chart.Plot, "drawings").Length;
+        typeof(CandlePlot).GetMethod("DrawingClick", Private)!.Invoke(chart.Plot, [point, view]);
+        Check(chart.Plot.HasSelectedDrawing && Field<ChartDrawing[]>(chart.Plot, "drawings").Length == drawingCount + 1 &&
+            Press(Key.Delete) && Field<ChartDrawing[]>(chart.Plot, "drawings").Length == drawingCount,
+            "Delete removes the selected drawing on the Workspace chart");
+
+        bool Press(Key key)
+        {
+            var args = new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(window)!, Environment.TickCount, key)
+                { RoutedEvent = Keyboard.PreviewKeyDownEvent };
+            window.RaiseEvent(args);
+            return args.Handled;
+        }
+    }
+
     private static Button PaneButton(ChartSurface surface, string name) => surface.Children.OfType<StackPanel>()
         .SelectMany(panel => panel.Children.OfType<Button>()).Single(button => AutomationProperties.GetName(button) == name);
 
@@ -565,7 +601,8 @@ internal static class ChartFeatureChecks
     }
 
     private static IEnumerable<LineGeometry> PreviewLines(CandlePlot plot) => Drawings(CrosshairVisual(plot).Drawing)
-        .OfType<GeometryDrawing>().Where(drawing => drawing.Pen?.Thickness == 1.5).Select(drawing => drawing.Geometry).OfType<LineGeometry>();
+        .OfType<GeometryDrawing>().Where(drawing => drawing.Pen?.StartLineCap == PenLineCap.Round)
+        .Select(drawing => drawing.Geometry).OfType<LineGeometry>();
 
     private static void CheckTwoPointPreviews(CandlePlot plot, object view, Rect bounds)
     {

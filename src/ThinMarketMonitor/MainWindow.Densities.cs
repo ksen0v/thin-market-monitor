@@ -12,7 +12,7 @@ public partial class MainWindow
         if (settings.Densities.Block(market)) DensitySettingsChanged();
     }
 
-    private IEnumerable<Market> DensityCoinMarkets() => catalogs.Where(entry => entry.Value.Error == null)
+    private IEnumerable<Market> DensityCoinMarkets() => catalogs.Where(entry => entry.Value.HasSnapshot)
         .OrderByDescending(entry => settings.Densities.Scans(entry.Key))
         .SelectMany(entry => entry.Value.Markets.Where(ExchangeApi.SupportsDensity));
 

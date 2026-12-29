@@ -88,9 +88,9 @@ internal sealed partial class PlayerPanel : UserControl, IDisposable
         bool updated = false, lookupChanged = false;
         foreach (var (market, catalog) in catalogs)
         {
-            if (catalog.Error == null)
+            if (catalog.HasSnapshot)
             {
-                if (!ReferenceEquals(availableCatalogs.GetValueOrDefault(market), catalog))
+                if (!ReferenceEquals(availableCatalogs.GetValueOrDefault(market)?.Markets, catalog.Markets))
                 {
                     availableCatalogs[market] = catalog;
                     updated = true;

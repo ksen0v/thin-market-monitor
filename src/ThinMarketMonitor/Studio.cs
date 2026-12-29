@@ -28,11 +28,12 @@ internal sealed class TileOptions
     public string Quote { get; set; } = "";
     public string Sort { get; set; } = "Amount";
     public bool Descending { get; set; } = true;
+    public Dictionary<string, BookmarkColor> CoinBookmarks { get; set; } = new(StringComparer.Ordinal);
+    public BookmarkColor? CoinBookmarkFilter { get; set; }
     public bool HideStocksAndFunds { get; set; }
     internal bool AllowsMovement(Market market) => !HideStocksAndFunds ||
         (market.Kinds & (MarketKind.StockOrFund | MarketKind.Index)) == 0;
     public bool Hover { get; set; } = true;
-    public bool Follow { get; set; } = true;
     public int Frame { get; set; } = 60;
     public string? MarketKey { get; set; }
     public ChartIndicatorOptions Indicators { get; set; } = ChartIndicatorOptions.Default;
@@ -259,7 +260,7 @@ public partial class MainWindow
             Config.DeskIndex = index;
             UpdateBar();
             Current.Tiles.RemoveAll(t => t == null || !Enum.IsDefined(t.Kind) || t.Sources == null ||
-                t.Sources.Any(s => !MarketSource.All.Contains(s)) || t.Quote == null ||
+                t.Sources.Any(s => !MarketSource.All.Contains(s)) || (t.Kind == TileKind.Moves && t.Quote == null) ||
                 t.Prices == null);
             foreach (var tile in Current.Tiles) tile.Indicators = (tile.Indicators ?? ChartIndicatorOptions.Default).Normalized(keepContracts:false);
             foreach (var options in Current.Tiles) Mount(options);
@@ -350,14 +351,24 @@ public partial class MainWindow
         private void Select(Market m)
         {
             selected = m;
-            foreach (var t in tiles.Where(t => t.Chart != null && t.Options.Follow)) t.Assign(m);
+            foreach (var t in tiles.Where(t => t.Chart != null)) t.Assign(m);
             host.Save();
         }
 
         public void Key(KeyEventArgs e)
         {
-            var chart = Charts.FirstOrDefault(c => c.IsMouseOver);
+            if (Keyboard.FocusedElement is TextBoxBase) return;
+            var focused = Charts.FirstOrDefault(c => c.Plot.IsKeyboardFocused);
+            var chart = Charts.FirstOrDefault(c => c.IsMouseOver) ??
+                Charts.FirstOrDefault(c => c.IsKeyboardFocusWithin);
+            if (e.Key == System.Windows.Input.Key.Delete && Keyboard.Modifiers == ModifierKeys.None &&
+                (focused ?? chart)?.Plot.DeleteChartAnnotation() == true)
+            {
+                e.Handled = true;
+                return;
+            }
             if (chart == null) return;
+            if (host.HandleDrawingShortcut(e, chart)) return;
             if (e.Key == Config.FrameUp || e.Key == Config.FrameDown)
                 chart.CycleFrame(e.Key == Config.FrameUp ? 1 : -1);
             else if (e.Key == System.Windows.Input.Key.Escape) CancelAnnotation(chart.Plot);

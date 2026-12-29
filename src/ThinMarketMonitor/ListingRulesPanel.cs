@@ -136,7 +136,10 @@ internal sealed class ListingRulesPanel : Border
         string label = $"{venue.Label} · {caption}";
         AutomationProperties.SetName(button, label);
         if (catalogs.TryGetValue(venue, out var catalog) && catalog.Error != null)
-            label += settings.DebugMode ? $"\nКаталог недоступен · {catalog.Error}" : "\nКаталог недоступен";
+        {
+            label += catalog.IsStale ? "\nСохранён предыдущий список" : "\nКаталог недоступен";
+            if (settings.DebugMode) label += $" · {catalog.Error}";
+        }
         button.ToolTip = label;
     }
 }

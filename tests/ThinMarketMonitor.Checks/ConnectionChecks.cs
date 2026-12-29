@@ -35,6 +35,26 @@ internal static class ConnectionChecks
         Check(catalogs[spot] is { Error: null, Markets.Count: 1 } && catalogs[ignored].ConnectionFailed,
             "a recovered connection repopulates the required catalog without waiting for all venues");
         Check((DateTimeOffset)dueField.GetValue(window)! == DateTimeOffset.MaxValue, "successful recovery clears the retry");
+        var saved = catalogs[spot].Markets;
+        var previousMarkets = ListingFilter.Apply(catalogs, settings.Rule).Markets;
+        handler.Dropped = true;
+        for (int attempt = 0; attempt < 2; attempt++)
+        {
+            await (Task)reload.Invoke(window, [new MarketSource[] { spot }])!;
+            var stale = catalogs[spot];
+            Check(stale.IsStale && stale.ConnectionFailed && ReferenceEquals(stale.Markets, saved),
+                "repeated refresh failures keep the last successful catalog and its error status");
+            Check(ListingFilter.Apply(catalogs, settings.Rule).Markets.SequenceEqual(previousMarkets) &&
+                ListingFilter.CollectSources(catalogs, [spot]).Markets.SequenceEqual(saved) &&
+                ListingFilter.CollectSources(catalogs, [spot]).Missing.Count == 0,
+                "a previously loaded source remains usable by signal rules and market lists");
+        }
+        handler.Dropped = false;
+        handler.UseNewMarket = true;
+        await (Task)reload.Invoke(window, [new MarketSource[] { spot }])!;
+        Check(catalogs[spot] is { IsStale: false, Error: null, Markets.Count: 1 } &&
+            catalogs[spot].Markets[0].Symbol == "ETHUSDT",
+            "a successful refresh replaces the previous snapshot, including removed markets");
 
         int requests = handler.Requests;
         typeof(MainWindow).GetField("networkChanged", flags)!.SetValue(window, Environment.TickCount64 - 2000);
@@ -50,7 +70,7 @@ internal static class ConnectionChecks
         Check(ExchangeApi.ConnectionProblem(invalidCert)?.Contains("RemoteCertificateChainErrors") == true &&
             ExchangeApi.ConnectionProblem(new HttpRequestException("Bad request", null, HttpStatusCode.BadRequest)) == null,
             "certificate failures retain their diagnostic and API errors are not treated as a VPN outage");
-        Console.WriteLine("TLS inner-cause reporting and bounded automatic catalog recovery passed.");
+        Console.WriteLine("Catalog snapshots survive repeat outages and recover with updated markets. TLS diagnostics and retry passed.");
     }
 
     private static void Check(bool condition, string detail)
@@ -63,6 +83,7 @@ internal static class ConnectionChecks
         private int requests;
         public int Requests => Volatile.Read(ref requests);
         public bool Dropped { get; set; } = true;
+        public bool UseNewMarket { get; set; }
 
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
@@ -74,7 +95,9 @@ internal static class ConnectionChecks
                 return Task.FromResult(new HttpResponseMessage(HttpStatusCode.ServiceUnavailable));
             return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
             {
-                Content = new StringContent("""
+                Content = new StringContent(UseNewMarket ? """
+                    {"symbols":[{"symbol":"ETHUSDT","baseAsset":"ETH","quoteAsset":"USDT","status":"TRADING","isSpotTradingAllowed":true}]}
+                    """ : """
                     {"symbols":[{"symbol":"BTCUSDT","baseAsset":"BTC","quoteAsset":"USDT","status":"TRADING","isSpotTradingAllowed":true}]}
                     """)
             });

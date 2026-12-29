@@ -65,8 +65,10 @@ internal sealed partial class CandlePlot
     private ChartPoint? drawingStart;
     private AnchorMove? movingAnchor;
     private sealed record AnchorMove(ChartDrawing Original, bool IsStart, View View, ChartDrawing Preview, double? GrabY = null);
-    private readonly Pen drawingLine = new(Terminal.Brush("Accent"), 1.4);
-    private readonly Pen selectedLine = new(Terminal.Brush("Text"), 1.5);
+    private readonly Pen drawingLine = new(Terminal.Brush("Accent"), 1.25)
+    { StartLineCap = PenLineCap.Round, EndLineCap = PenLineCap.Round };
+    private readonly Pen selectedLine = new(Terminal.Brush("Text"), 1.25)
+    { StartLineCap = PenLineCap.Round, EndLineCap = PenLineCap.Round };
     internal Func<ModifierKeys> Magnet { get; set; } = () => ModifierKeys.Shift;
     internal event Action<ChartDrawing[]>? DrawingsChanged;
     internal event Action? DrawingToolChanged;
@@ -242,9 +244,12 @@ internal sealed partial class CandlePlot
 
         void Handle(Point point)
         {
-            if (view.Plot.Contains(point)) dc.DrawEllipse(accent, null, point, 3.5, 3.5);
+            if (view.Plot.Contains(point)) PaintDrawingHandle(dc, point);
         }
     }
+
+    private void PaintDrawingHandle(DrawingContext dc, Point point) =>
+        dc.DrawEllipse(background, drawingLine, point, 3, 3);
 
     internal void RefreshDrawingMagnet(Key key, ModifierKeys modifiers)
     {
@@ -269,9 +274,9 @@ internal sealed partial class CandlePlot
         dc.PushClip(crosshairPanes[0].Clip);
         if (line is { } path) dc.DrawLine(selectedLine, path.Start, path.End);
         var anchor = Screen(preview.Start, view);
-        if (view.Plot.Contains(anchor)) dc.DrawEllipse(accent, null, anchor, 3.5, 3.5);
+        if (view.Plot.Contains(anchor)) PaintDrawingHandle(dc, anchor);
         var end = Screen(point, view);
-        if (drawingStart.HasValue && end != anchor && view.Plot.Contains(end)) dc.DrawEllipse(accent, null, end, 3.5, 3.5);
+        if (drawingStart.HasValue && end != anchor && view.Plot.Contains(end)) PaintDrawingHandle(dc, end);
         dc.Pop();
 
         if (preview.Horizontal && line is { } horizontal)

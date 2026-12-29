@@ -71,6 +71,7 @@ public partial class MainWindow : Window, IDisposable
             PooledConnectionIdleTimeout = TimeSpan.FromSeconds(20)
         }) { Timeout = TimeSpan.FromSeconds(16) };
         settings = testSettings ?? Settings.Load();
+        ThemePalette.Apply(settings.Theme);
         persistSettings = testSettings == null;
         monitorPriceAlerts = startMonitoring;
         priceAlerts = new(settings.PriceAlerts);
@@ -209,6 +210,8 @@ public partial class MainWindow : Window, IDisposable
         if (e.Key is Key.Up or Key.Down && ChartSurface.IsPaneDivider(Keyboard.FocusedElement)) return;
         var focusedChart = activeCell is { IsVisible: true } focused && focused.Plot.IsKeyboardFocused ? focused : drawing;
         if (e.Key == Key.Delete && focusedChart?.Plot.DeleteChartAnnotation() == true) { e.Handled = true; return; }
+        if (HandleDrawingShortcut(e, fullscreenCell ?? underMouse ?? focusedChart ??
+            (overviewChart.IsVisible ? overviewChart : null))) return;
         if (settings.FullscreenMouse == null && e.Key == settings.Fullscreen)
         {
             if (!e.IsRepeat)
@@ -242,6 +245,20 @@ public partial class MainWindow : Window, IDisposable
     }
 
     private static bool CancelAnnotation(CandlePlot plot) => plot.CancelPriceAlertMove() || plot.CancelDrawing();
+
+    private bool HandleDrawingShortcut(KeyEventArgs e, ChartCell? chart)
+    {
+        if (chart?.HasMarket != true || Keyboard.FocusedElement is TextBoxBase ||
+            Keyboard.Modifiers != ModifierKeys.None) return false;
+        foreach (var (kind, key) in settings.DrawingShortcuts)
+        {
+            if (e.Key != key) continue;
+            if (!e.IsRepeat) chart.ArmDrawing(kind);
+            e.Handled = true;
+            return true;
+        }
+        return false;
+    }
 
     private void RefreshDrawingMagnet(KeyEventArgs e)
     {
@@ -323,11 +340,22 @@ public partial class MainWindow : Window, IDisposable
     protected override void OnSourceInitialized(EventArgs e)
     {
         base.OnSourceInitialized(e);
+        ApplyCaptionTheme();
+    }
+
+    internal void ApplyCaptionTheme()
+    {
         var handle = new WindowInteropHelper(this).Handle;
-        if (SystemParameters.HighContrast) return;
+        if (handle == 0 || SystemParameters.HighContrast) return;
         SetWindowAttribute(handle, 20, 1, sizeof(int));        // DWMWA_USE_IMMERSIVE_DARK_MODE
-        SetWindowAttribute(handle, 35, 0x00182220, sizeof(int)); // DWMWA_CAPTION_COLOR
-        SetWindowAttribute(handle, 36, 0x00DDF0F5, sizeof(int)); // DWMWA_TEXT_COLOR
+        SetWindowAttribute(handle, 35, ColorRef("Surface"), sizeof(int)); // DWMWA_CAPTION_COLOR
+        SetWindowAttribute(handle, 36, ColorRef("Text"), sizeof(int));    // DWMWA_TEXT_COLOR
+
+        int ColorRef(string role)
+        {
+            var color = ThemePalette.ColorFor(settings.Theme, role);
+            return color.R | color.G << 8 | color.B << 16;
+        }
     }
 
     [DllImport("dwmapi.dll", EntryPoint = "DwmSetWindowAttribute")]
@@ -449,7 +477,7 @@ public partial class MainWindow : Window, IDisposable
         var enabled = settings.EnabledOverviewSources();
         var excluded = settings.OverviewExcludedSources ?? [];
         foreach (var (source, catalog) in catalogs)
-            if (catalog.Error == null) lastOverviewCatalogs[source] = catalog;
+            if (catalog.HasSnapshot) lastOverviewCatalogs[source] = catalog;
         var result = ListingFilter.CollectSources(catalogs, enabled, excluded, lastOverviewCatalogs);
         int unavailable = result.Missing.Count(source => catalogs.GetValueOrDefault(source)?.Error != null);
         string? pending = result.Missing.Count == 0 ? null : unavailable > 0
@@ -557,8 +585,9 @@ public partial class MainWindow : Window, IDisposable
             }
             OpenSettings(this, new RoutedEventArgs());
             UpdateLayout();
-            if (DialogHost.Content is not SettingsPanel)
+            if (DialogHost.Content is not SettingsPanel panel)
                 throw new InvalidOperationException("The settings overlay did not open.");
+            panel.CheckThemeSwitch();
             CloseDialog();
             OpenSignalListings(this, new RoutedEventArgs());
             UpdateLayout();
@@ -635,8 +664,10 @@ public partial class MainWindow : Window, IDisposable
                 var catalog = await api.LoadCatalog(v, stop.Token);
                 if (!stop.IsCancellationRequested)
                 {
-                    catalogs[v] = catalog;
-                    studio?.CatalogChanged(v);
+                    var previous = catalogs.GetValueOrDefault(v);
+                    var current = catalog.ReuseSnapshot(previous);
+                    catalogs[v] = current;
+                    if (!ReferenceEquals(current.Markets, previous?.Markets)) studio?.CatalogChanged(v);
                     if (playerWorkspace) playerPanel?.SetCatalogs(catalogs);
                     if (settings.PriceAlerts.Any(alert => alert.Source == v)) RefreshPriceAlertMarkets();
                     if (settings.Densities.NeedsCatalog(v)) ConfigureDensities();
@@ -743,8 +774,9 @@ public partial class MainWindow : Window, IDisposable
               (filtered is { Unsupported: > 0 } unsupported ? $" · оборот USD недоступен: {unsupported.Unsupported:N0}" : "") +
               (spread is { Pending: > 0 } waiting ? $" · спред ожидается: {waiting.Pending:N0}" : "") +
               (spread is { Unsupported: > 0 } unavailable ? $" · спред недоступен: {unavailable.Unsupported:N0}" : "") +
-              (errors.Length > 0 ? $" · недоступно источников: {errors.Length}" : "");
-        string? tooltip = string.Join("\n", errors.Select(x => $"{x.Key.Label} — {x.Value.Error}")
+              (errors.Length > 0 ? $" · ошибки обновления каталогов: {errors.Length}" : "");
+        string? tooltip = string.Join("\n", errors.Select(x =>
+                $"{x.Key.Label} — {x.Value.Error}{(x.Value.IsStale ? " · сохранён предыдущий список" : "")}")
             .Concat(spreadFilter == null ? [] : new[] { spreadFilter.Coverage(now) }));
         if (tooltip.Length == 0) tooltip = null;
         string? notice = missing.Any(source => catalogs.GetValueOrDefault(source)?.Error != null)

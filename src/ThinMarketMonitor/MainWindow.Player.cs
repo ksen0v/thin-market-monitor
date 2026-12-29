@@ -20,7 +20,7 @@ public partial class MainWindow
             {
                 var catalog = await api.LoadCatalog(source, stop.Token);
                 if (stop.IsCancellationRequested) return;
-                playerCatalogs[source] = catalog;
+                playerCatalogs[source] = catalog.ReuseSnapshot(playerCatalogs.GetValueOrDefault(source));
                 playerPanel?.SetCatalogs(playerCatalogs);
             }));
         }

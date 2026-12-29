@@ -15,7 +15,8 @@ internal sealed partial class SettingsPanel : Border, IDisposable
         OverviewPage = 5, IntegrationsPage = 6, AboutPage = 7, BlacklistPage = 8, NotificationsPage = 9, DiagnosticsPage = 10,
         DensityPage = 11, DensityBlacklistPage = 12, DensityCoinsPage = 13, PriceAlertsPage = 14, SoundsPage = 15, PlayerPage = 16,
         PlayerRecordingPage = 17, PlayerAppearancePage = 18, PlayerTapePage = 19, PlayerTradingPage = 20;
-    private const int PageCount = 21;
+    private const int ThemesPage = 21;
+    private const int PageCount = 22;
     private const double StandardHeight = 592;
     private readonly CancellationTokenSource stop = new();
     private readonly Grid layout = new();
@@ -111,7 +112,8 @@ internal sealed partial class SettingsPanel : Border, IDisposable
         rail.Child = new ScrollViewer { Content = nav, VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
             HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
         body.Children.Add(rail);
-        AddNavigationGroup(nav, "Общие", (ChartsPage, "Графики", "candles"), (IntegrationsPage, "Интеграции", "external"));
+        AddNavigationGroup(nav, "Общие", (ThemesPage, "Темы", "theme"), (ChartsPage, "Графики", "candles"),
+            (IntegrationsPage, "Интеграции", "external"));
         AddNavigationGroup(nav, "Сигналы",
             (ModulesPage, "Модули", "listings"), (PricePage, "Импульс цены", "activity"),
             (VolumePage, "Импульс объёма", "volume"), (FiltersPage, "Фильтры", "filter"),
@@ -137,6 +139,7 @@ internal sealed partial class SettingsPanel : Border, IDisposable
         pages[PricePage] = Rules(RuleKind.Price);
         pages[VolumePage] = Rules(RuleKind.Volume);
         pages[ChartsPage] = Shortcuts();
+        pages[ThemesPage] = ThemeOptions();
         pages[OverviewPage] = OverviewOptions();
         pages[IntegrationsPage] = Integrations();
         pages[AboutPage] = About();

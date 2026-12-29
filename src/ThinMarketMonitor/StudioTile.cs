@@ -14,8 +14,10 @@ public partial class MainWindow
     private sealed partial class Studio
     {
         private sealed record Entry(Market Market, double? Amount, double? Change, string Time = "",
-            string Window = "")
+            string Window = "", BookmarkColor? Bookmark = null)
         {
+            public Brush? BookmarkFill => Bookmark is { } color ? OverviewPanel.ColorBrush(color) : null;
+            public Brush BookmarkBrush => BookmarkFill ?? Terminal.Brush("Muted");
             public string Ticker => Market.Ticker;
             public ImageSource Logo => Terminal.VenueLogoSource(Market.Venue);
             public string Venue => Market.Venue.Label();
@@ -66,9 +68,15 @@ public partial class MainWindow
                 DockPanel.SetDock(header, Dock.Top);
                 body.Children.Add(header);
                 var close = Button("×", () => desk.Close(this), "Закрыть панель");
-                var edit = Terminal.IconButton("settings-nav", "Настройки панели");
-                edit.Click += (_,_) => Edit();
-                foreach (var b in new[] { close, edit }) { DockPanel.SetDock(b, Dock.Right); header.Children.Add(b); }
+                DockPanel.SetDock(close, Dock.Right);
+                header.Children.Add(close);
+                if (Kind != TileKind.Chart)
+                {
+                    var edit = Terminal.IconButton("settings-nav", "Настройки панели");
+                    edit.Click += (_, _) => Edit();
+                    DockPanel.SetDock(edit, Dock.Right);
+                    header.Children.Add(edit);
+                }
                 var title = new Grid { Children = { new TextBlock { Text = Kind == TileKind.Chart ? "  ⠿" : "  ⠿  "+Title(Kind), VerticalAlignment = VerticalAlignment.Center,
                     FontWeight = FontWeights.SemiBold }, status } };
                 status.HorizontalAlignment = HorizontalAlignment.Right;
@@ -149,6 +157,10 @@ public partial class MainWindow
 
                 if (Kind == TileKind.Coins)
                 {
+                    table.VerticalScrollBarVisibility = ScrollBarVisibility.Hidden;
+                    Options.CoinBookmarks ??= new(StringComparer.Ordinal);
+                    if (Options.CoinBookmarkFilter is { } filter && !Enum.IsDefined(filter))
+                        Options.CoinBookmarkFilter = null;
                     Column("Монета","Ticker",87,link:true);
                     Column("Биржа","Venue",68);
                     Column("24 ч $","Money",61,"Amount");
@@ -214,6 +226,24 @@ public partial class MainWindow
                         if (table.Items.Count != 3) throw new InvalidOperationException("Movement history was lost.");
                         history.Clear();
                     }
+                    if (Kind == TileKind.Coins)
+                    {
+                        var otherVenue = new Market(Venue.KuCoin, "BTC-USDT", "BTC", "USDT");
+                        markets = [testMarket, otherVenue];
+                        Options.CoinBookmarks[testMarket.Key] = BookmarkColor.Blue;
+                        Options.CoinBookmarkFilter = BookmarkColor.Blue;
+                        Fill();
+                        var saved = Settings.Deserialize(System.Text.Json.JsonSerializer.Serialize(desk.Config))
+                            .Desks[desk.Config.DeskIndex].Tiles.Single(tile => tile.Kind == TileKind.Coins);
+                        if (table.Items.Count != 1 || table.Items[0] is not Entry { Bookmark: BookmarkColor.Blue } entry ||
+                            entry.Market.Key != testMarket.Key || saved.CoinBookmarkFilter != BookmarkColor.Blue ||
+                            saved.CoinBookmarks.GetValueOrDefault(testMarket.Key) != BookmarkColor.Blue)
+                            throw new InvalidOperationException("Workspace coin bookmarks did not filter or persist.");
+                        Options.CoinBookmarkFilter = null;
+                        Fill();
+                        if (table.Items.Count != 2) throw new InvalidOperationException("Clearing the flag filter did not restore all markets.");
+                        Options.CoinBookmarks.Clear();
+                    }
                     table.ItemsSource = new[] { new Entry(testMarket,1500000,2.1,"12:00","1m") };
                     Root.UpdateLayout();
                     if (Kind == TileKind.Moves && (table.HeadersVisibility != DataGridHeadersVisibility.None ||
@@ -236,8 +266,11 @@ public partial class MainWindow
                     if (table.ItemContainerGenerator.ContainerFromIndex(0) == null)
                         throw new InvalidOperationException("Workspace row was not displayed.");
                 }
-                Edit();
-                desk.popup.Child.UpdateLayout();
+                if (Kind != TileKind.Chart)
+                {
+                    Edit();
+                    desk.popup.Child.UpdateLayout();
+                }
             }
 
             internal double InitialWidth()
@@ -251,11 +284,11 @@ public partial class MainWindow
                     sample.Measure(new Size(double.PositiveInfinity,double.PositiveInfinity));
                     return Math.Ceiling(sample.DesiredSize.Width)+10;
                 }
-                awaitingCatalogs = Options.Sources.Any(s => Host.catalogs.GetValueOrDefault(s)?.Error != null ||
-                    !Host.catalogs.ContainsKey(s));
+                awaitingCatalogs = Options.Sources.Any(s => Host.catalogs.GetValueOrDefault(s)?.HasSnapshot != true);
                 Options.TickerWidth = markets.Select(m=>m.Ticker).Distinct().DefaultIfEmpty("1000PEPE/USDT").Max(Measure);
                 SizeColumns();
-                return table.Columns.Sum(c=>c.Width.Value)+SystemParameters.VerticalScrollBarWidth+6;
+                double scrollbarWidth = Kind == TileKind.Coins ? 0 : SystemParameters.VerticalScrollBarWidth;
+                return table.Columns.Sum(c => c.Width.Value) + scrollbarWidth + 6;
             }
 
             private void SizeColumns()
@@ -271,7 +304,8 @@ public partial class MainWindow
                         "Window" => "3599s", "Venue" => "Hyperliquid", _ => ""
                     };
                     sample.Measure(new Size(double.PositiveInfinity,double.PositiveInfinity));
-                    double needed = path == "Ticker" ? Options.TickerWidth : Math.Ceiling(sample.DesiredSize.Width)+10;
+                    double needed = path == "Ticker" ? Options.TickerWidth + (column is CoinColumn ? CoinFlagWidth : 0)
+                        : Math.Ceiling(sample.DesiredSize.Width)+10;
                     column.Width = new DataGridLength(Math.Max(column.MinWidth,needed),DataGridLengthUnitType.Star);
                 }
             }
@@ -329,13 +363,22 @@ public partial class MainWindow
                     {
                         style.Setters.Add(new EventSetter(MouseEnterEvent, new MouseEventHandler((s,_) =>
                         {
-                            if (Options.Hover && ((TextBlock)s).DataContext is Entry row) desk.Hover(row.Market);
+                            if ((Kind == TileKind.Coins || Options.Hover) && ((TextBlock)s).DataContext is Entry row)
+                                desk.Hover(row.Market);
                         })));
                         style.Setters.Add(new EventSetter(MouseLeaveEvent, new MouseEventHandler((_,_) => desk.Hover(null))));
                     }
                 }
-                table.Columns.Add(new DataGridTextColumn { Header = label, Binding = binding, SortMemberPath = sort ?? field,
-                    ElementStyle = style, MinWidth = width, Width = new DataGridLength(width,DataGridLengthUnitType.Star) });
+                bool bookmarkColumn = Kind == TileKind.Coins && field == nameof(Entry.Ticker);
+                DataGridTextColumn column = bookmarkColumn ? new CoinColumn(this) : new DataGridTextColumn();
+                double minimum = bookmarkColumn ? width + CoinFlagWidth : width;
+                column.Header = bookmarkColumn ? CoinHeader(label) : label;
+                column.Binding = binding;
+                column.SortMemberPath = sort ?? field;
+                column.ElementStyle = style;
+                column.MinWidth = minimum;
+                column.Width = new(minimum, DataGridLengthUnitType.Star);
+                table.Columns.Add(column);
             }
 
             private void Sort()
@@ -381,8 +424,10 @@ public partial class MainWindow
                     return;
                 }
                 markets = Options.Sources.Distinct().SelectMany(s => Host.catalogs.GetValueOrDefault(s)?.Markets ?? [])
-                    .Where(m => (Options.Quote.Length == 0 || m.Quote == Options.Quote) &&
-                        (Kind != TileKind.Moves || m.Streaming && Options.AllowsMovement(m) && desk.Config.ShowsSignalMarket(m))).DistinctBy(m => m.Key).ToArray();
+                    .Where(m => Kind != TileKind.Moves ||
+                        (Options.Quote.Length == 0 || m.Quote == Options.Quote) && m.Streaming &&
+                        Options.AllowsMovement(m) && desk.Config.ShowsSignalMarket(m))
+                    .DistinctBy(m => m.Key).ToArray();
                 if (awaitingCatalogs && desk.canvas.ActualWidth > 0)
                 {
                     double width = desk.canvas.ActualWidth;
@@ -415,8 +460,10 @@ public partial class MainWindow
                 var rows = markets.Select(m =>
                 {
                     var s = snapshots.GetValueOrDefault(m.Key);
-                    return new Entry(m,s?.Turnover,s?.Change);
-                }).ToArray();
+                    BookmarkColor? bookmark = Options.CoinBookmarks.TryGetValue(m.Key, out var color) && Enum.IsDefined(color)
+                        ? color : null;
+                    return new Entry(m,s?.Turnover,s?.Change, Bookmark: bookmark);
+                }).Where(row => Options.CoinBookmarkFilter == null || row.Bookmark == Options.CoinBookmarkFilter).ToArray();
                 table.ItemsSource = rows;
                 Sort();
                 if (key != null) table.SelectedItem = rows.FirstOrDefault(e => e.Market.Key == key);
@@ -439,8 +486,9 @@ public partial class MainWindow
                 {
                     var results = await Task.WhenAll(markets.GroupBy(m=>m.Source).Select(g=>Host.api.Snapshots(g.ToArray(),token)));
                     if (token.IsCancellationRequested || version != generation) return;
-                    snapshots = results.SelectMany(d=>d).ToDictionary();
-                    if (Kind == TileKind.Coins) Fill();
+                    var updated = results.SelectMany(result => result).ToArray();
+                    foreach (var (key, snapshot) in updated) snapshots[key] = snapshot;
+                    if (Kind == TileKind.Coins && updated.Length != 0) Fill();
                     refresh = Environment.TickCount64+30000;
                 }
                 catch (Exception ex) when (token.IsCancellationRequested || ChartFeatures.ExpectedNetworkError(ex)) { }

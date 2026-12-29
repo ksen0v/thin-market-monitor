@@ -9,8 +9,8 @@ internal sealed record IndicatorDisplay(Market Market, ChartIndicatorOptions Opt
 
 internal sealed partial class CandlePlot
 {
-    private static readonly Brush volumeUp = Ink(113, 171, 110, 120);
-    private static readonly Brush volumeDown = Ink(196, 119, 100, 120);
+    private readonly Brush volumeUp = Terminal.Brush("VolumeUp");
+    private readonly Brush volumeDown = Terminal.Brush("VolumeDown");
     private static readonly Brush observedVolume = Ink(116, 136, 165, 150);
     private static readonly Brush volumeProfile = Ink(94, 167, 243, 212);
     private static readonly Brush liquidationNeutral = Ink(187, 134, 232, 230);

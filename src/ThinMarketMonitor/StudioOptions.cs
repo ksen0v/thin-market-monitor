@@ -77,71 +77,55 @@ public partial class MainWindow
                     actions.Add(() => set(values.OrderBy(t=>t.Seconds).ToArray()));
                 }
 
-                if (Chart != null)
+                if (Kind != TileKind.Coins) Toggle("Превью при наведении без графика",Options.Hover,v=>Options.Hover=v);
+                if (Kind == TileKind.Moves)
                 {
-                    Toggle("Следовать за выбором монеты",Options.Follow,v=>Options.Follow=v);
-                    Label("Таймфрейм");
-                    var frames = new ComboBox { ItemsSource = Frames.All.Select(Frames.Label), SelectedIndex = Array.IndexOf(Frames.All,Chart.Frame) };
-                    panel.Children.Add(frames);
-                    actions.Add(() => Chart.SetFrame(Frames.All[frames.SelectedIndex]));
-                    Label("Рынок · начните вводить тикер");
-                    var markets = new ComboBox { IsEditable = true, DisplayMemberPath = "Label",
-                        ItemsSource = Host.catalogs.Values.SelectMany(c=>c.Markets).OrderBy(m=>m.Ticker).ToArray(), SelectedItem = Chart.Instrument };
-                    panel.Children.Add(markets);
-                    actions.Add(() => { if (markets.SelectedItem is Market m) Assign(m); });
+                    Toggle("Исключать акции, ETF и индексы",Options.HideStocksAndFunds,v=>Options.HideStocksAndFunds=v);
+                    Toggle("Карточки поверх окон",Options.Popup,v=>Options.Popup=v);
+                    Toggle("Звук",Options.Sound,v=>Options.Sound=v);
+                    Tone("Цена",Options.PriceTone,v=>Options.PriceTone=v);
+                    Rules("Цена",Options.Prices,v=>Options.Prices=v);
+                    Number("Пауза по монете, мин",Options.Cooldown,0,1440,v=>Options.Cooldown=(int)v);
                 }
-                else
+                if (Kind == TileKind.Depth)
                 {
-                    Toggle("Превью при наведении без графика",Options.Hover,v=>Options.Hover=v);
-                    if (Kind == TileKind.Moves)
-                    {
-                        Toggle("Исключать акции, ETF и индексы",Options.HideStocksAndFunds,v=>Options.HideStocksAndFunds=v);
-                        Toggle("Карточки поверх окон",Options.Popup,v=>Options.Popup=v);
-                        Toggle("Звук",Options.Sound,v=>Options.Sound=v);
-                        Tone("Цена",Options.PriceTone,v=>Options.PriceTone=v);
-                        Rules("Цена",Options.Prices,v=>Options.Prices=v);
-                        Number("Пауза по монете, мин",Options.Cooldown,0,1440,v=>Options.Cooldown=(int)v);
-                    }
-                    if (Kind == TileKind.Depth)
-                    {
-                        Number("Размер от, $",Options.Minimum,1,1e11,v=>Options.Minimum=v);
-                        Number("Расстояние до, %",Options.Distance,.01,100,v=>Options.Distance=v,false);
-                        Number("Возраст от, с",Options.Age,0,86400,v=>Options.Age=(int)v);
-                    }
-                    else
-                    {
-                        Label("Котировка · пусто для всех");
-                        var quote = new TextBox { Text = Options.Quote };
-                        panel.Children.Add(quote);
-                        actions.Add(() => Options.Quote = quote.Text.Trim().ToUpperInvariant());
-                    }
-                    Label("Биржи и рынки");
-                    var sources = Options.Sources.ToHashSet();
-                    var list = new WrapPanel();
-                    foreach (var source in MarketSource.All)
-                    {
-                        var content = new StackPanel { Orientation = Orientation.Horizontal };
-                        content.Children.Add(Terminal.VenueLogo(source.Venue,17));
-                        content.Children.Add(new TextBlock { Text = source.Segment == Segment.Futures ? "F" : "S",
-                            FontWeight = FontWeights.SemiBold, Margin = new Thickness(6,0,0,0) });
-                        var box = new Button { Content = content, ToolTip = source.Label, Width = 55,
-                            Height = 32, Padding = new Thickness(3), Margin = new Thickness(2) };
-                        System.Windows.Automation.AutomationProperties.SetName(box,source.Label);
-                        void Paint()
-                        {
-                            bool on = sources.Contains(source);
-                            box.Background = Terminal.Brush(on ? "RequiredSurface" : "Plot");
-                            box.BorderBrush = Terminal.Brush(on ? "Rising" : "Outline");
-                            box.Foreground = Terminal.Brush(on ? "Rising" : "Muted");
-                        }
-                        box.Click += (_,_) => { if (!sources.Add(source)) sources.Remove(source); Paint(); };
-                        Paint();
-                        list.Children.Add(box);
-                    }
-                    panel.Children.Add(list);
-                    checks.Add(()=>sources.Count>0);
-                    actions.Add(()=>Options.Sources=sources.ToArray());
+                    Number("Размер от, $",Options.Minimum,1,1e11,v=>Options.Minimum=v);
+                    Number("Расстояние до, %",Options.Distance,.01,100,v=>Options.Distance=v,false);
+                    Number("Возраст от, с",Options.Age,0,86400,v=>Options.Age=(int)v);
                 }
+                else if (Kind == TileKind.Moves)
+                {
+                    Label("Котировка · пусто для всех");
+                    var quote = new TextBox { Text = Options.Quote };
+                    panel.Children.Add(quote);
+                    actions.Add(() => Options.Quote = quote.Text.Trim().ToUpperInvariant());
+                }
+                Label("Биржи и рынки");
+                var sources = Options.Sources.ToHashSet();
+                var list = new WrapPanel();
+                foreach (var source in MarketSource.All)
+                {
+                    var content = new StackPanel { Orientation = Orientation.Horizontal };
+                    content.Children.Add(Terminal.VenueLogo(source.Venue,17));
+                    content.Children.Add(new TextBlock { Text = source.Segment == Segment.Futures ? "F" : "S",
+                        FontWeight = FontWeights.SemiBold, Margin = new Thickness(6,0,0,0) });
+                    var box = new Button { Content = content, ToolTip = source.Label, Width = 55,
+                        Height = 32, Padding = new Thickness(3), Margin = new Thickness(2) };
+                    System.Windows.Automation.AutomationProperties.SetName(box,source.Label);
+                    void Paint()
+                    {
+                        bool on = sources.Contains(source);
+                        box.Background = Terminal.Brush(on ? "RequiredSurface" : "Plot");
+                        box.BorderBrush = Terminal.Brush(on ? "Rising" : "Outline");
+                        box.Foreground = Terminal.Brush(on ? "Rising" : "Muted");
+                    }
+                    box.Click += (_,_) => { if (!sources.Add(source)) sources.Remove(source); Paint(); };
+                    Paint();
+                    list.Children.Add(box);
+                }
+                panel.Children.Add(list);
+                checks.Add(()=>sources.Count>0);
+                actions.Add(()=>Options.Sources=sources.ToArray());
                 var error = Terminal.Copy("");
                 error.Foreground = Terminal.Brush("Falling");
                 panel.Children.Add(error);
@@ -149,7 +133,7 @@ public partial class MainWindow
                 {
                     if (!checks.All(check=>check()))
                     {
-                        error.Text = "Проверьте рынки и числа. Интервалы от 1 до 3600 с без повторов.";
+                        error.Text = sources.Count == 0 ? "Выберите биржу и рынок." : "Проверьте рынки и числа. Интервалы от 1 до 3600 с без повторов.";
                         return;
                     }
                     var prices = Options.Prices;

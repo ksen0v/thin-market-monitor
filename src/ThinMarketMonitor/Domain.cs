@@ -62,7 +62,7 @@ internal record Trade(string Symbol, long Time, double Price, double Size = 0, s
 internal record Threshold(int Seconds, bool Enabled, double Percent);
 internal record VolumeRule(int Seconds, bool Enabled, double Usd);
 internal enum SignalModule { Price, Volume }
-internal enum SignalTone { System, Bell, Double, Soft, Rise, Fall, Pulse, Glass, Bass, Trio }
+internal enum SignalTone { System, Bell, Double, Soft, Rise, Fall, Pulse, Glass, Bass, Trio, AlarmChime, AlarmPulse, AlarmRing }
 internal record Signal(Market Market, long Time, int Seconds, double Value, SignalModule Module = SignalModule.Price,
     double? CurrentTurnover = null, double? AverageTurnover = null, int? ReferenceSeconds = null, double? LastPrice = null);
 internal record ChartGesture(Key Key, MouseButton? Mouse = null)
@@ -79,7 +79,18 @@ internal record ChartGesture(Key Key, MouseButton? Mouse = null)
     internal static bool FullscreenMouseBindable(MouseButton button) =>
         button is MouseButton.Right or MouseButton.Middle or MouseButton.XButton1 or MouseButton.XButton2;
 }
-internal record Catalog(IReadOnlyList<Market> Markets, string? Error = null, bool ConnectionFailed = false);
+internal record Catalog(IReadOnlyList<Market> Markets, string? Error = null, bool ConnectionFailed = false)
+{
+    public bool IsStale { get; private init; }
+    public bool HasSnapshot => Error == null || IsStale;
+
+    public Catalog ReuseSnapshot(Catalog? previous)
+    {
+        if (previous?.HasSnapshot != true) return this;
+        if (Error != null) return this with { Markets = previous.Markets, IsStale = true };
+        return Markets.SequenceEqual(previous.Markets) ? this with { Markets = previous.Markets } : this;
+    }
+}
 internal record CellChoice(string Key, bool Pinned, long Order = 0, int Frame = 60);
 internal record FilterResult(IReadOnlyList<Market> Markets, IReadOnlyList<MarketSource> Missing);
 internal static class Frames
@@ -116,6 +127,7 @@ internal sealed class Settings
     internal static readonly Threshold[] DefaultVolumeGrowth = [new(15, true, 100), new(60, true, 100), new(300, true, 100), new(900, true, 100)];
     public int SchemaVersion { get; set; } = DefaultChartVolumeVersion;
     public bool StudioMode { get; set; }
+    public AppTheme Theme { get; set; } = AppTheme.Olive;
     public List<Desk> Desks { get; set; } = [new()];
     public int DeskIndex { get; set; }
     public bool DebugMode { get; set; }
@@ -125,6 +137,7 @@ internal sealed class Settings
     public int[] FrameButtons { get; set; } = [15, 60, 300];
     public Key FrameUp { get; set; } = Key.Up;
     public Key FrameDown { get; set; } = Key.Down;
+    public Dictionary<DrawingKind, Key> DrawingShortcuts { get; set; } = new() { [DrawingKind.HorizontalRay] = Key.L };
     public bool Overview { get; set; }
     public bool DensityWorkspace { get; set; }
     public DensityOptions Densities { get; set; } = new();
@@ -270,6 +283,7 @@ internal sealed class Settings
     internal static Settings Deserialize(string json)
     {
         var settings = JsonSerializer.Deserialize<Settings>(json) ?? new();
+        if (!Enum.IsDefined(settings.Theme)) settings.Theme = AppTheme.Olive;
         (settings.Densities ??= new()).Normalize();
         if (settings.PlayerDepthPercent <= 0m) settings.PlayerDepthPercent = PlayerDepthWindow.DefaultPercent;
         settings.PlayerTradeMinimums ??= new(StringComparer.Ordinal);
@@ -397,6 +411,12 @@ internal sealed class Settings
         if (!ValidFrameKey(settings.FrameUp)) settings.FrameUp = Key.Up;
         if (!ValidFrameKey(settings.FrameDown) || settings.FrameUp == settings.FrameDown)
             settings.FrameDown = settings.FrameUp == Key.Down ? Key.Up : Key.Down;
+        var drawingKeys = new HashSet<Key> { settings.FrameUp, settings.FrameDown };
+        if (settings.FullscreenMouse == null) drawingKeys.Add(settings.Fullscreen);
+        if (settings.Ruler.Mouse == null) drawingKeys.Add(settings.Ruler.Key);
+        settings.DrawingShortcuts = (settings.DrawingShortcuts ?? [])
+            .Where(item => Enum.IsDefined(item.Key) && ChartGesture.Bindable(item.Value) && drawingKeys.Add(item.Value))
+            .ToDictionary(item => item.Key, item => item.Value);
         return settings;
     }
 
@@ -487,7 +507,7 @@ internal static class ListingFilter
     }
 
     private static bool Available(IReadOnlyDictionary<MarketSource, Catalog> catalogs, MarketSource source) =>
-        catalogs.TryGetValue(source, out var catalog) && catalog.Error == null;
+        catalogs.TryGetValue(source, out var catalog) && catalog.HasSnapshot;
 
     private static IEnumerable<Market> Matching(IReadOnlyDictionary<MarketSource, Catalog> catalogs, IEnumerable<MarketSource> sources,
         MarketSource[] required, MarketSource[] excluded)

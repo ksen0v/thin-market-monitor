@@ -28,7 +28,7 @@ internal sealed partial class SettingsPanel
         AddEffect("Импульс объёма", settings.VolumeSignalTone, tone => settings.VolumeSignalTone = tone,
             mix.Volume, value => mix.Volume = value);
         AddEffect("Ценовое оповещение", settings.PriceAlertTone, tone => settings.PriceAlertTone = tone,
-            mix.PriceAlert, value => mix.PriceAlert = value);
+            mix.PriceAlert, value => mix.PriceAlert = value, SignalSound.PriceAlertOptions);
         AddEffect("Плотность стакана", settings.DensityTone, tone => settings.DensityTone = tone,
             mix.Density, value => mix.Density = value);
         var voice = AddChannel("Голос", mix.Voice, value => mix.Voice = value);
@@ -40,12 +40,13 @@ internal sealed partial class SettingsPanel
         voice.Row.Children.Add(voiceMixPreview);
         return panel;
 
-        void AddEffect(string name, SignalTone initialTone, Action<SignalTone> setTone, int level, Action<int> setLevel)
+        void AddEffect(string name, SignalTone initialTone, Action<SignalTone> setTone, int level, Action<int> setLevel,
+            IReadOnlyList<SignalToneOption>? tones = null)
         {
             var (row, slider) = AddChannel(name, level, setLevel);
             var list = new ComboBox
             {
-                Width = 131, MinHeight = 29, Margin = new Thickness(0, 0, 10, 0), ItemsSource = SignalSound.Options,
+                Width = 131, MinHeight = 29, Margin = new Thickness(0, 0, 10, 0), ItemsSource = tones ?? SignalSound.Options,
                 DisplayMemberPath = nameof(SignalToneOption.Label), SelectedValuePath = nameof(SignalToneOption.Tone),
                 SelectedValue = initialTone
             };

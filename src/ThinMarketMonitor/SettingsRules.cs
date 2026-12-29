@@ -378,6 +378,12 @@ internal sealed partial class SettingsPanel
         AddDiagnostic(panel, "Если линейка назначена на ЛКМ, она получает область графика. Шкалы и колесо остаются доступны.");
         shortcutStatus = Terminal.Copy("");
         shortcutStatus.Margin = new Thickness(0, 8, 0, 0);
+        panel.Children.Add(Terminal.Heading("Инструменты рисования"));
+        foreach (var (kind, _, label) in ChartCell.DrawingTools)
+        {
+            var button = AddShortcut(label, DrawingShortcutLabel(kind));
+            button.Click += (_, _) => Capture(kind.ToString(), button);
+        }
         panel.Children.Add(shortcutStatus);
         ruler.Click += (_, _) => Capture("ruler", ruler);
         fullscreen.Click += (_, _) => Capture("fullscreen", fullscreen);
@@ -389,6 +395,14 @@ internal sealed partial class SettingsPanel
             e.Handled = true;
             if (e.Key == Key.Escape) { EndCapture(); return; }
             if (e.IsRepeat) return;
+            bool drawing = Enum.TryParse<DrawingKind>(capture, out var kind);
+            if (drawing && e.Key is Key.Delete or Key.Back && Keyboard.Modifiers == ModifierKeys.None)
+            {
+                settings.DrawingShortcuts.Remove(kind);
+                EndCapture();
+                savePreferences();
+                return;
+            }
             if (!(ChartGesture.Bindable(e.Key) || (capture is "frame-up" or "frame-down" && e.Key is Key.Up or Key.Down))
                 || Keyboard.Modifiers != ModifierKeys.None)
             {
@@ -398,12 +412,14 @@ internal sealed partial class SettingsPanel
             if ((capture != "ruler" && settings.Ruler.Mouse == null && settings.Ruler.Key == e.Key) ||
                 (capture != "fullscreen" && settings.FullscreenMouse == null && settings.Fullscreen == e.Key) ||
                 (capture != "frame-up" && settings.FrameUp == e.Key) ||
-                (capture != "frame-down" && settings.FrameDown == e.Key))
+                (capture != "frame-down" && settings.FrameDown == e.Key) ||
+                settings.DrawingShortcuts.Any(item => (!drawing || item.Key != kind) && item.Value == e.Key))
             {
                 shortcutStatus.Text = "Эта клавиша уже назначена другому действию.";
                 return;
             }
-            switch (capture)
+            if (drawing) settings.DrawingShortcuts[kind] = e.Key;
+            else switch (capture)
             {
                 case "ruler": settings.Ruler = new(e.Key); break;
                 case "frame-up": settings.FrameUp = e.Key; break;
@@ -447,6 +463,7 @@ internal sealed partial class SettingsPanel
             captureButton = button;
             button.Content = "Ожидание ввода…";
             shortcutStatus.Text = action is "ruler" or "fullscreen" ? "Нажмите клавишу или кнопку мыши на этом поле. Esc — отмена."
+                : Enum.TryParse<DrawingKind>(action, out _) ? "Нажмите клавишу. Delete — снять назначение, Esc — отмена."
                 : "Нажмите клавишу. Esc — отмена.";
             button.Focus();
         }
@@ -601,10 +618,13 @@ internal sealed partial class SettingsPanel
         if (captureButton != null) captureButton.Content = capture switch
         {
             "ruler" => settings.Ruler.Label, "frame-up" => settings.FrameUp.ToString(), "frame-down" => settings.FrameDown.ToString(),
-            _ => settings.FullscreenShortcut.Label
+            _ => Enum.TryParse<DrawingKind>(capture, out var kind) ? DrawingShortcutLabel(kind) : settings.FullscreenShortcut.Label
         };
         capture = null;
         captureButton = null;
         if (shortcutStatus != null) shortcutStatus.Text = "";
     }
+
+    private string DrawingShortcutLabel(DrawingKind kind) =>
+        settings.DrawingShortcuts.TryGetValue(kind, out var key) ? key.ToString() : "Не назначена";
 }

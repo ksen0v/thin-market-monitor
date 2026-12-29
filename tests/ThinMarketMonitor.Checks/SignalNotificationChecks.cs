@@ -320,7 +320,7 @@ internal static class SignalNotificationChecks
 
     private static void CheckWaveforms()
     {
-        var samples = SignalSound.Options.Where(option => option.Tone != SignalTone.System).Select(option =>
+        var samples = SignalSound.PriceAlertOptions.Where(option => option.Tone != SignalTone.System).Select(option =>
         {
             using var wave = SignalSound.CreateWave(option.Tone);
             using var player = new SoundPlayer(wave);
@@ -328,6 +328,21 @@ internal static class SignalNotificationChecks
             return Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(wave.ToArray()));
         }).ToArray();
         Check(samples.Length >= 3 && samples.Distinct().Count() == samples.Length, "each custom sound is a distinct loadable wave");
+        Check(SignalSound.PriceAlertOptions.Take(SignalSound.Options.Count).SequenceEqual(SignalSound.Options),
+            "price alerts keep all existing tones");
+        var alarms = SignalSound.PriceAlertOptions.Skip(SignalSound.Options.Count).ToArray();
+        Check(alarms.Length == 3, "three longer alarms are offered for price alerts");
+        for (int i = 0; i < alarms.Length; i++)
+        {
+            using var wave = SignalSound.CreateWave(alarms[i].Tone);
+            var bytes = wave.ToArray();
+            int sampleRate = BitConverter.ToInt32(bytes, 24);
+            double duration = (bytes.Length - 44) / (sampleRate * 2d);
+            int peak = Enumerable.Range(0, (bytes.Length - 44) / 2)
+                .Max(index => Math.Abs((int)BitConverter.ToInt16(bytes, 44 + 2 * index)));
+            Check(duration == 3 + 2 * i && peak is > 14000 and < short.MaxValue,
+                "long price-alert tones have the advertised duration and a strong unclipped signal");
+        }
         using var original = SignalSound.CreateWave(SignalTone.Bell);
         using var scaled = SignalSound.VolumeAdjustedWave(original, 25);
         var before = original.ToArray();

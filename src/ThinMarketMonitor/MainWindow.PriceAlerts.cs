@@ -66,7 +66,7 @@ public partial class MainWindow
 
     private Market? ResolveAlertMarket(PriceAlert alert)
     {
-        if (catalogs.TryGetValue(alert.Source, out var catalog) && catalog.Error == null)
+        if (catalogs.TryGetValue(alert.Source, out var catalog) && catalog.HasSnapshot)
             return catalog.Markets.FirstOrDefault(market => market.Key == alert.MarketKey);
         return knownAlertMarkets.GetValueOrDefault(alert.MarketKey);
     }

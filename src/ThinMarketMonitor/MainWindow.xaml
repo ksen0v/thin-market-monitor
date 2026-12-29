@@ -10,7 +10,7 @@
         </Grid.RowDefinitions>
         <DockPanel x:Name="Workspace">
             <Border x:Name="IntegrationStatusHost" DockPanel.Dock="Bottom" Visibility="Collapsed" Padding="10,4"
-                    Background="{StaticResource Surface}" BorderBrush="{StaticResource Outline}" BorderThickness="0,1,0,0">
+                    Background="{DynamicResource Surface}" BorderBrush="{DynamicResource Outline}" BorderThickness="0,1,0,0">
                 <TextBlock x:Name="IntegrationStatus" TextTrimming="CharacterEllipsis" FontSize="11"/>
             </Border>
             <Grid Margin="4,3,4,4">
@@ -20,7 +20,7 @@
                                 HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch"/>
                 <DockPanel x:Name="GridSpace">
                     <ScrollViewer x:Name="ChartScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
-                                  SizeChanged="ResizeChartGrid" Background="{StaticResource Outline}" Padding="1,1,0,0">
+                                  SizeChanged="ResizeChartGrid" Background="{DynamicResource Outline}" Padding="1,1,0,0">
                         <UniformGrid x:Name="Charts" Rows="2" Columns="2" AutomationProperties.Name="Свечные графики"/>
                     </ScrollViewer>
                 </DockPanel>
@@ -47,11 +47,11 @@
                             <GridSplitter.Template>
                                 <ControlTemplate TargetType="GridSplitter">
                                     <Grid Background="Transparent">
-                                        <Border x:Name="Grip" Width="3" Height="36" CornerRadius="1.5" Background="{StaticResource Outline}"/>
+                                        <Border x:Name="Grip" Width="3" Height="36" CornerRadius="1.5" Background="{DynamicResource Outline}"/>
                                     </Grid>
                                     <ControlTemplate.Triggers>
                                         <Trigger Property="IsMouseOver" Value="True">
-                                            <Setter TargetName="Grip" Property="Background" Value="{StaticResource Accent}"/>
+                                            <Setter TargetName="Grip" Property="Background" Value="{DynamicResource Accent}"/>
                                         </Trigger>
                                     </ControlTemplate.Triggers>
                                 </ControlTemplate>
@@ -65,15 +65,15 @@
                 </DockPanel>
             </Grid>
         </DockPanel>
-        <DockPanel x:Name="StudioHost" Visibility="Collapsed" Background="{StaticResource Plot}"/>
+        <DockPanel x:Name="StudioHost" Visibility="Collapsed" Background="{DynamicResource Plot}"/>
         <ContentControl x:Name="FullChart" Visibility="Collapsed" Focusable="False"
                         HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch"/>
-        <Grid x:Name="Overlay" Background="{StaticResource Shade}" Visibility="Collapsed" FocusManager.IsFocusScope="True"
+        <Grid x:Name="Overlay" Background="{DynamicResource Shade}" Visibility="Collapsed" FocusManager.IsFocusScope="True"
               KeyboardNavigation.TabNavigation="Cycle" KeyboardNavigation.ControlTabNavigation="Cycle">
             <ContentControl x:Name="DialogHost" Margin="10" HorizontalAlignment="Center" VerticalAlignment="Center"
                             Focusable="False" IsTabStop="False"/>
         </Grid>
-        <Border x:Name="BottomNavigation" Grid.Row="1" Background="{StaticResource Surface}" BorderBrush="{StaticResource Outline}"
+        <Border x:Name="BottomNavigation" Grid.Row="1" Background="{DynamicResource Surface}" BorderBrush="{DynamicResource Outline}"
                 BorderThickness="0,1,0,0" Padding="4,1">
             <Grid>
                 <Grid.ColumnDefinitions>
@@ -88,14 +88,14 @@
                             MinHeight="26" Margin="0,0,4,0" Visibility="Collapsed"/>
                     <Button x:Name="SignalListingsButton" Click="OpenSignalListings" MinHeight="26" Margin="0,0,5,0" Padding="6,1" ToolTip="Листинги сигналов"
                             AutomationProperties.Name="Листинги сигналов"/>
-                    <Border x:Name="GridSwitch" Background="{StaticResource Plot}" BorderBrush="{StaticResource Outline}" BorderThickness="1">
+                    <Border x:Name="GridSwitch" Background="{DynamicResource Plot}" BorderBrush="{DynamicResource Outline}" BorderThickness="1">
                         <StackPanel Orientation="Horizontal" AutomationProperties.Name="Сетка графиков">
                             <ToggleButton x:Name="GridTwo" Style="{StaticResource GridButton}" Content="2 × 2" Click="ChangeGrid"/>
                             <ToggleButton x:Name="GridThree" Style="{StaticResource GridButton}" Content="3 × 3" Click="ChangeGrid" Margin="2,0,0,0"/>
                         </StackPanel>
                     </Border>
                 </StackPanel>
-                <Border x:Name="WorkspaceNavigation" Grid.Column="1" Background="{StaticResource Plot}" BorderBrush="{StaticResource Outline}"
+                <Border x:Name="WorkspaceNavigation" Grid.Column="1" Background="{DynamicResource Plot}" BorderBrush="{DynamicResource Outline}"
                         BorderThickness="1" CornerRadius="7" Padding="1" AutomationProperties.Name="Рабочие области">
                     <StackPanel Orientation="Horizontal">
                         <Button x:Name="SignalsButton" Style="{StaticResource WorkspaceNavigationButton}" ToolTip="Сигналы"
@@ -111,13 +111,13 @@
                     </StackPanel>
                 </Border>
                 <Grid Grid.Column="2" Margin="12,0,0,0" VerticalAlignment="Center">
-                    <TextBlock x:Name="MonitorNotice" Visibility="Collapsed" Foreground="{StaticResource Muted}"
+                    <TextBlock x:Name="MonitorNotice" Visibility="Collapsed" Foreground="{DynamicResource Muted}"
                                TextTrimming="CharacterEllipsis" FontSize="11"/>
                     <StackPanel x:Name="MonitorDiagnostics" Visibility="Collapsed">
                         <TextBlock x:Name="CatalogStatus" Text="Обновление каталогов…" TextTrimming="CharacterEllipsis" FontSize="11"/>
                         <DockPanel>
-                            <Ellipse x:Name="StreamLed" DockPanel.Dock="Left" Width="6" Height="6" Fill="{StaticResource Muted}" Margin="0,0,6,0"/>
-                            <TextBlock x:Name="StreamStatus" Foreground="{StaticResource Muted}" FontSize="11" TextTrimming="CharacterEllipsis"/>
+                            <Ellipse x:Name="StreamLed" DockPanel.Dock="Left" Width="6" Height="6" Fill="{DynamicResource Muted}" Margin="0,0,6,0"/>
+                            <TextBlock x:Name="StreamStatus" Foreground="{DynamicResource Muted}" FontSize="11" TextTrimming="CharacterEllipsis"/>
                         </DockPanel>
                     </StackPanel>
                 </Grid>
