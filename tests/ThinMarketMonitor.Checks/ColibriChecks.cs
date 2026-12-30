@@ -358,6 +358,14 @@ internal static class ColibriChecks
         if (!condition) throw new InvalidOperationException(check);
     }
 
+    internal static Task RunUiCheck(Func<Task> action) => OnDispatcher(async () =>
+    {
+        var app = new TestApp { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+        app.InitializeComponent();
+        try { await action(); }
+        finally { app.Shutdown(); }
+    });
+
     private static Task OnDispatcher(Func<Task> action)
     {
         var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);

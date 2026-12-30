@@ -67,12 +67,17 @@ internal sealed partial class CandlePlot
             {
                 if (bar.Volume is not (> 0 and < double.PositiveInfinity and var amount)) continue;
                 double height = Math.Max(.8, limit * (amount / maximum));
-                Brush brush = bar.Observed ? observedVolume : bar.Rising ? volumeUp : volumeDown;
+                Brush brush = VolumeBrush(bar);
                 dc.DrawRectangle(brush, null, new Rect(bar.X - width / 2, view.Plot.Bottom - height, width, height));
             }
         }
         return (candlePixels.Known, candlePixels.Total);
     }
+
+    // Keep the partial-coverage flag for measurements, but color live seconds from their first trade.
+    private bool ColorLiveSeconds => Instrument?.Venue == Venue.Binance && Frame < 60;
+    internal Brush VolumeBrush(CandlePixels.Column bar) =>
+        bar.Observed && !ColorLiveSeconds ? observedVolume : bar.Rising ? volumeUp : volumeDown;
 
     private (ExecutionProfile? Volume, ExecutionProfile? Liquidations) DrawProfiles(DrawingContext dc, View view)
     {
@@ -128,7 +133,9 @@ internal sealed partial class CandlePlot
             string coverage = volumeBars.Known > 0
                 ? $"данные {volumeBars.Known}/{volumeBars.Total}"
                 : "в диапазоне данных нет";
-            details.Add($"Объём свечей · {unit} · {coverage}. Серые столбцы показывают наблюдаемые сделки, без гарантии полного охвата.");
+            details.Add($"Объём свечей · {unit} · {coverage}. " + (ColorLiveSeconds ?
+                "До сверки с биржей объём по сделкам может быть неполным." :
+                "Серые столбцы показывают наблюдаемые сделки, без гарантии полного охвата."));
         }
         if (data.Options.Profile)
         {

@@ -16,7 +16,7 @@ internal readonly record struct MarketSource(Venue Venue, Segment Segment = Segm
 }
 internal enum QuantityUnit { Base, Quote }
 internal sealed record Contract(string Product, double Multiplier = 1, QuantityUnit Unit = QuantityUnit.Base, bool Streaming = true,
-    bool Perpetual = false, string? NativeBase = null);
+    bool Perpetual = false, string? NativeBase = null, string? BinancePair = null, string? BinanceContractType = null);
 internal enum ListingRule { Ignore, Require, Exclude }
 internal static class Venues
 {

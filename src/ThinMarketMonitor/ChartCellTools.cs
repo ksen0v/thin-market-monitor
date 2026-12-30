@@ -48,7 +48,7 @@ internal sealed partial class ChartCell
         };
         shared.IndicatorPresentationChanged += (key, overviewScope) =>
         {
-            if (market is not { } instrument || !UsesOptions(key, overviewScope)) return;
+            if (plot.Replaying || market is not { } instrument || !UsesOptions(key, overviewScope)) return;
             indicatorOptions = shared.Options(instrument.Key, overview);
             PublishIndicators(instrument);
         };
@@ -250,7 +250,7 @@ internal sealed partial class ChartCell
     private void UpdateChartToolState()
     {
         if (drawingTools == null || indicatorTools == null) return;
-        indicatorTools.IsEnabled = market != null;
+        indicatorTools.IsEnabled = market != null && !plot.Replaying;
         foreach (var button in drawingActions.Values) button.IsEnabled = market != null;
         indicatorTools.Foreground = Terminal.Brush(indicatorOptions.HasDetails ? "Accent" : "Text");
         AutomationProperties.SetItemStatus(indicatorTools, indicatorOptions.Empty ? "" : "Индикаторы включены");
@@ -314,6 +314,7 @@ internal sealed partial class ChartCell
             profileStatus = liquidationStatus = "";
         }
         indicatorOptions = market == null ? ChartIndicatorOptions.Off : features.Options(market.Key, overview);
+        if (plot.Replaying) indicatorOptions = new(Volume: indicatorOptions.Volume);
         plot.SetDrawings(market == null ? [] : features.Drawings(market.Key));
         UpdateChartToolState();
         if (!indicatorOptions.Profile) tradeTape = null;

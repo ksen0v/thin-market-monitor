@@ -441,6 +441,8 @@ internal static class ChartFeatureChecks
             await requests.Canceled.Task.WaitAsync(TimeSpan.FromSeconds(5));
             await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
             var overviewChart = Field<ChartCell>(window, "overviewChart");
+            Check(HeaderButtons(overviewChart).Any(b => AutomationProperties.GetName(b).StartsWith("Replay")) &&
+                !HeaderButtons(cell).Any(b => AutomationProperties.GetName(b).StartsWith("Replay")), "replay only in Overview and workspaces");
             Check(settings.Overview && !settings.OverviewDrawer && !cell.IsVisible &&
                 AutomationProperties.GetItemStatus(overview) == "Активный раздел" &&
                 Field<Border>(overviewChart, "drawingToolbar").IsVisible,
@@ -454,7 +456,7 @@ internal static class ChartFeatureChecks
             var overviewEth = new Market(Venue.Gate, "ETH_USDT", "ETH", "USDT", new("futures/usdt", Streaming: false, Perpetual: true));
             overviewChart.Assign(overviewEth, false);
             overviewChart.Plot.Set(bars);
-            CheckInitialViewport(overviewChart.Plot, bars[^1]);
+            CheckInitialViewport(overviewChart.Plot, bars[^1], reserveRight: true);
             CheckMouseFullscreen(window, overviewChart);
             double overviewHeight = window.Height;
             window.Height = window.MinHeight;
@@ -510,6 +512,7 @@ internal static class ChartFeatureChecks
             plot.Set(bars);
             CheckInitialViewport(plot, bars[^1]);
             CheckWorkspaceDrawingShortcuts(window, settings, bars);
+            await ReplayChecks.Ui();
 
             void ToggleOverview(string caption)
             {
@@ -557,6 +560,8 @@ internal static class ChartFeatureChecks
         chart.Assign(Bitcoin with { Contract = Bitcoin.Contract! with { Streaming = false } }, false);
         chart.Plot.Set(bars);
         window.UpdateLayout();
+        Check(HeaderButtons(chart).Any(b => AutomationProperties.GetName(b).StartsWith("Replay")), "workspace replay button");
+        CheckInitialViewport(chart.Plot, bars[^1], reserveRight: true);
         chart.Plot.Focus();
         Check(Press(Key.L) && chart.Plot.CurrentDrawingTool == DrawingKind.HorizontalRay,
             "L arms the horizontal ray on the Workspace chart");
@@ -588,16 +593,18 @@ internal static class ChartFeatureChecks
     private static Button[] HeaderButtons(ChartCell chart) => ((DockPanel)Field<Border>(chart, "headerFrame").Child)
         .Children.OfType<StackPanel>().SelectMany(panel => panel.Children.OfType<Button>()).ToArray();
 
-    private static void CheckInitialViewport(CandlePlot plot, Candle last)
+    private static void CheckInitialViewport(CandlePlot plot, Candle last, bool reserveRight = false)
     {
         plot.UpdateLayout();
         var view = typeof(CandlePlot).GetMethod("CurrentView", Private)!.Invoke(plot, null)!;
         var type = view.GetType();
         var bounds = (Rect)type.GetProperty("Plot")!.GetValue(view)!;
         double x = (double)type.GetMethod("X")!.Invoke(view, [last.Time + plot.Frame * 500d])!;
-        Check(Field<double>(plot, "visible") == 440 && bounds.Right - x is > 0 and <= 14 &&
+        bool positioned = reserveRight ? Math.Abs((x - bounds.Left) / bounds.Width - .70) < .001
+            : bounds.Right - x is > 0 and <= 14;
+        Check(Field<double>(plot, "visible") == 440 && positioned &&
             CandlePlot.InitialHistoryBars(60) == 440 && CandlePlot.InitialHistoryBars(15) == 100,
-            "new markets open with 440 intervals, the latest candle close to the right axis, and bounded seconds paging");
+            "new markets reserve 30% in Overview/workspaces and retain right-edge placement in Signals");
     }
 
     private static IEnumerable<LineGeometry> PreviewLines(CandlePlot plot) => Drawings(CrosshairVisual(plot).Drawing)

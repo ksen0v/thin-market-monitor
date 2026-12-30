@@ -59,7 +59,23 @@ internal sealed partial class ExchangeApi
         }).Where(t => t.Time > 0 && t.Price > 0 && double.IsFinite(t.Price)).OrderBy(t => t.Time).ToArray();
     }
 
-    public static bool NativeSeconds(Market m) => m.Venue is Venue.Alpha or Venue.Okx || (m.Venue == Venue.Binance && m.Contract == null);
+    public static bool NativeSeconds(Market m) => m.Venue is Venue.Alpha or Venue.Okx ||
+        m.Venue == Venue.Binance && (m.Contract == null || ContinuousSeconds(m));
+
+    // A rolling quarterly contract is not the selected, dated instrument.
+    internal static bool ContinuousSeconds(Market m) =>
+        m is { Venue: Venue.Binance, Contract: { Perpetual: true, BinancePair: { Length: > 0 } pair,
+            BinanceContractType: "PERPETUAL" or "TRADIFI_PERPETUAL" } } &&
+        (m.Contract.Product == "usdm" && m.Symbol == pair || m.Contract.Product == "coinm" && m.Symbol == pair + "_PERP");
+
+    internal static bool BinanceTradeSeconds(Market m, int frame) =>
+        frame is 1 or 5 or 15 && m is { Venue: Venue.Binance, Contract.Product: "usdm" or "coinm" } && !ContinuousSeconds(m);
+
+    internal static bool HasHistory(Market m, int frame) =>
+        frame >= 60 || NativeSeconds(m) || BinanceTradeSeconds(m, frame);
+
+    // Both futures APIs use a rolling 48-hour window. Leave room for transit and rounding.
+    internal long FuturesSecondsStart => CandleStart(CandleNow + 5000, 1000) - 48 * 3_600_000L;
 
     // HTX daily candles open at midnight UTC+8.
     internal static long CandleOffset(Market m, int frame) =>
@@ -77,11 +93,15 @@ internal sealed partial class ExchangeApi
         if (m.Venue.Extended()) return await ExtendedCandlePage(m, frame, before, count, ct, onBatch);
         int sourceFrame = frame < 60 ? 1 : frame;
         long low = Math.Max(0, before - (long)frame * count * 1000);
+        if (BinanceTradeSeconds(m, frame) || frame < 60 && ContinuousSeconds(m))
+            return await FuturesSecondBars(m, frame, low, before, ct, onBatch);
         var bars = new List<Candle>();
         for (long end = before; end > low;)
         {
             int max = m switch
             {
+                { Venue: Venue.Binance, Contract: null } when frame < 60 => 1000,
+                { Venue: Venue.Binance, Contract.Product: "coinm" } when frame == 86400 => 200,
                 { Venue: Venue.Okx } => 100,
                 { Venue: Venue.Bitget, Contract: not null } => 190,
                 // KuCoin Futures currently returns only the earliest 200 rows of larger ranges.

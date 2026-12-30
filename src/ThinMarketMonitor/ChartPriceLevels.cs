@@ -25,6 +25,7 @@ internal sealed partial class CandlePlot
 
     internal void SetPriceAlertLevels(PriceAlert[] levels)
     {
+        if (Replaying) levels = [];
         if (priceAlertLevels.AsSpan().SequenceEqual(levels)) return;
         var previous = SelectedAlert();
         priceAlertLevels = levels;

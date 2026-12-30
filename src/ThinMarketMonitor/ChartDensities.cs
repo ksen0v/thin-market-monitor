@@ -11,6 +11,7 @@ internal sealed partial class CandlePlot
 
     internal void SetDensityLevels(DensityChartLevel[] levels)
     {
+        if (Replaying && levels.Length > 0) return;
         if (ReferenceEquals(densityLevels, levels)) return;
         bool redraw = densityLevels.Length != levels.Length ||
             densityLevels.Zip(levels).Any(pair => pair.First.Price != pair.Second.Price ||

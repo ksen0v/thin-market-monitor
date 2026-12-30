@@ -143,7 +143,9 @@ internal sealed partial class ExchangeApi
         };
         var kinds = ContractKinds(venue, row, baseCoin);
         return new(venue, symbol, Underlying(venue, baseCoin), quote, new(product,
-            double.IsFinite(multiplier) && multiplier > 0 ? multiplier : 0, unit, stream, perpetual, baseCoin),
+            double.IsFinite(multiplier) && multiplier > 0 ? multiplier : 0, unit, stream, perpetual, baseCoin,
+            venue == Venue.Binance && perpetual ? row.Optional("pair") : null,
+            venue == Venue.Binance && perpetual ? row.Optional("contractType") : null),
             listingAsset == null && kinds == MarketKind.None ? null : new(ListingAsset: listingAsset, Kinds: kinds))
             { PriceTick = MarketPriceTick.Read(venue, false, row) };
     }

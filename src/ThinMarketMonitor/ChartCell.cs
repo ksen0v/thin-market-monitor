@@ -1,5 +1,4 @@
 using System.Globalization;
-using System.Net.Http;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
@@ -59,17 +58,17 @@ internal sealed partial class ChartCell : Border
     public CandlePlot Plot => plot;
 
     public ChartCell(ExchangeApi api, int number, Action? choose, Action save, Func<long> nextOrder, Func<ChartGesture> gesture,
-        Func<int[]> frameButtons, ChartFeatures? features = null, bool compact = false, Grid? tileHeader = null)
+        Func<int[]> frameButtons, ChartFeatures? features = null, bool compact = false, Grid? tileHeader = null, bool allowReplay = false)
     {
         this.api = api;
         overview = number == 0;
         this.nextOrder = nextOrder;
         this.frameButtons = frameButtons;
-        plot = new CandlePlot(gesture) { Focusable = true, Compact = compact };
+        plot = new CandlePlot(gesture) { Focusable = true, Compact = compact, LiveCandleFraction = allowReplay ? .70 : null };
         chartSurface = new(plot, MoveInterestPane, CloseInterestPane, SavePaneWeights,
             venue => ChangeInterestPresentation(venue, mode => mode with { Usd = !mode.Usd }),
             venue => ChangeInterestPresentation(venue, mode => mode with { Candles = !mode.Candles }),
-            price => { if (market != null) PriceAlertRequested?.Invoke(market, price, plot.LastTradedPrice); });
+            price => { if (market != null && !plot.Replaying) PriceAlertRequested?.Invoke(market, price, plot.LastTradedPrice); });
         KeyboardNavigation.SetIsTabStop(plot, false);
         plot.OlderRequested += () => olderRequested = true;
         Margin = new Thickness(0, 0, 1, 1);
@@ -152,6 +151,7 @@ internal sealed partial class ChartCell : Border
             layout.Children.Add(headerFrame);
             layout.Children.Add(commandBar);
         }
+        if (allowReplay) replay = new ReplayControls(this, actions);
         layout.Children.Add(detail);
         DockPanel.SetDock(indicatorHint, Dock.Bottom);
         layout.Children.Add(indicatorHint);
@@ -299,6 +299,7 @@ internal sealed partial class ChartCell : Border
                 { Foreground = Terminal.Brush("Rising"), FontWeight = FontWeights.SemiBold });
         UpdatePin();
         colibri.IsEnabled = market != null;
+        if (replay != null) replay.Toggle.IsEnabled = market != null;
         SetChartDetail(market == null && Choice != null ? "Инструмент вне доступного списка" : "");
         blacklist.IsEnabled = market != null;
         string blockLabel = market == null ? "В чёрный список сигналов" : $"В чёрный список сигналов · {market.Base}";
@@ -329,22 +330,27 @@ internal sealed partial class ChartCell : Border
         plot.SetDebugMode(enabled);
     }
 
-    private void ResetFeed()
+    private void ResetFeed(bool keepReplay = false, bool switchMode = false)
     {
         refresh?.Cancel();
         refresh = null;
+        var saved = switchMode ? replay?.LiveView : null;
+        if (!keepReplay) replay?.Close();
         olderRequested = false;
         plot.Frame = frame;
         plot.Instrument = market;
         plot.SetDensityLevels([]);
         plot.SetPriceAlertLevels(market == null ? [] : ReadPriceAlertLevels?.Invoke(market) ?? []);
         plot.ClearCandleCoverage();
-        plot.Set([], reset: true);
+        if (!switchMode) plot.Set([], reset: true);
+        else if (!keepReplay) plot.RestoreLiveView(saved);
         UpdateHeader();
         ResetChartTools();
         if (!active || market == null) return;
         refresh = new();
-        _ = Load(market, frame, refresh);
+        var snapshot = saved?.Frame == frame ? saved.Candles : null;
+        if (plot.Replaying) _ = replay!.Run(market, frame, refresh, snapshot);
+        else _ = Load(market, frame, refresh, snapshot);
     }
 
     public void CycleFrame(int direction) => SetFrame(Frames.All[Math.Clamp(Array.IndexOf(Frames.All, frame) + direction, 0, Frames.All.Length - 1)]);
@@ -355,7 +361,7 @@ internal sealed partial class ChartCell : Border
         frame = value;
         if (choice != null) choice = choice with { Frame = value };
         UpdateFrames();
-        ResetFeed();
+        ResetFeed(keepReplay: plot.Replaying);
         FrameChanged?.Invoke(value);
     }
 
@@ -394,15 +400,19 @@ internal sealed partial class ChartCell : Border
         }
     }
 
-    private async Task Load(Market instrument, int tf, CancellationTokenSource source)
+    private async Task Load(Market instrument, int tf, CancellationTokenSource source, Candle[]? snapshot)
     {
         var ct = source.Token;
         long offset = ExchangeApi.CandleOffset(instrument, tf);
         var candles = new LiveCandles(tf, offset, ChartVolume.UsesBase(instrument));
         bool rulerTurnover = UsdQuotes.Supported(instrument);
         long liveStart = api.CandleNow;
+        if (snapshot is { Length: > 0 } && ExchangeApi.HasHistory(instrument, tf))
+            candles.AddHistory(snapshot, liveStart);
         var live = new ConcurrentQueue<Trade>();
-        bool native = tf >= 60 || ExchangeApi.NativeSeconds(instrument);
+        bool native = ExchangeApi.HasHistory(instrument, tf);
+        bool tradeSeconds = ExchangeApi.BinanceTradeSeconds(instrument, tf);
+        bool progressive = tf < 60 && instrument.Venue == Venue.Binance;
         int queuedTrades = 0;
         bool finished = false;
         int emptyPages = 0;
@@ -425,7 +435,7 @@ internal sealed partial class ChartCell : Border
             }
             Draw();
         };
-        SetChartDetail("Загрузка свечей…");
+        SetChartDetail(snapshot is { Length: > 0 } ? "" : "Загрузка свечей…");
         try
         {
             if (instrument.Streaming)
@@ -448,7 +458,9 @@ internal sealed partial class ChartCell : Border
                         loadingOlder = true;
                         olderRequested = false;
                         int remaining = plot.MissingHistoryBars(nextPage);
-                        bool found = await Page(nextPage, Math.Clamp(remaining, 180, tf < 60 ? 180 : 480), prepend: true);
+                        int pageCount = tradeSeconds ? Math.Clamp(remaining, 180 / tf, 480 / tf)
+                            : Math.Clamp(remaining, 180, tf < 60 ? 180 : 480);
+                        bool found = await Page(nextPage, pageCount, prepend: true);
                         if (found)
                         {
                             emptyPages = 0;
@@ -471,10 +483,12 @@ internal sealed partial class ChartCell : Border
                         nextTick = Environment.TickCount64 + (tf < 60 ? 4000 : 12000);
                         bool initial = !historyLoaded;
                         long before = Boundary(tf, offset);
-                        bool found = await Page(before, initial ? CandlePlot.InitialHistoryBars(tf) :
+                        int firstCount = tradeSeconds ? 480 / tf : tf < 60 && instrument.Venue == Venue.Binance
+                            ? CandlePlot.DefaultVisibleBars : CandlePlot.InitialHistoryBars(tf);
+                        bool found = await Page(before, initial ? firstCount :
                             ExchangeApi.TailCandleCount(tf, before, lastTailEnd), prepend: false);
                         lastTailEnd = Math.Max(lastTailEnd, before);
-                        if (initial && found && tf < 60) olderRequested |= plot.MissingHistoryBars(nextPage) > 0;
+                        if (initial && tf < 60) olderRequested |= found ? plot.MissingHistoryBars(nextPage) > 0 : tradeSeconds;
                     }
                     if (native && candles.Count >= LiveCandles.MaxBars)
                     {
@@ -495,7 +509,7 @@ internal sealed partial class ChartCell : Border
                 await Task.Delay(native ? 300 : 450, ct);
             }
         }
-        catch (Exception ex) when (ct.IsCancellationRequested && ex is OperationCanceledException or ObjectDisposedException or HttpRequestException) { }
+        catch (Exception) when (ct.IsCancellationRequested) { }
         finally { refreshPlot.Stop(); source.Dispose(); }
 
         async Task<bool> Page(long before, int count, bool prepend)
@@ -506,7 +520,15 @@ internal sealed partial class ChartCell : Border
             Candle[] result;
             try
             {
-                result = await api.CandlePage(instrument, tf, before, count, ct, partial.AddRange);
+                result = await api.CandlePage(instrument, tf, before, count, ct, batch =>
+                {
+                    if (!progressive) { partial.AddRange(batch); return; }
+                    ct.ThrowIfCancellationRequested();
+                    candles.AddHistory(batch, requestedAt);
+                    Draw();
+                    if (count >= 30 && batch[0].Time > before - count * tf * 1000L)
+                        SetChartDetail($"Binance · загрузка {Frames.Label(tf)} · {(before - batch[0].Time) / (tf * 1000L)} из {count}");
+                });
             }
             catch (Exception) when (!ct.IsCancellationRequested && partial.Count > 0)
             {
@@ -517,6 +539,11 @@ internal sealed partial class ChartCell : Border
             ct.ThrowIfCancellationRequested();
             long unit = tf * 1000L;
             long from = Math.Max(0, before - count * unit);
+            if (tradeSeconds && from <= api.FuturesSecondsStart)
+            {
+                from = api.FuturesSecondsStart;
+                finished = true;
+            }
             if (prepend || !historyLoaded) nextPage = from;
             historyLoaded = true;
             long coveredFrom = instrument is { Venue: Venue.Kraken or Venue.Htx, Contract: null }
@@ -526,10 +553,15 @@ internal sealed partial class ChartCell : Border
             plot.MarkCandleCoverage(coveredFrom, before);
             if (result.Length > 0)
             {
-                if (prepend || !finished && emptyPages == 0) coverage = ("", null);
-                candles.AddHistory(result, requestedAt);
-                Draw();
+                if (!finished && (prepend || emptyPages == 0)) coverage = ("", null);
+                if (!progressive)
+                {
+                    candles.AddHistory(result, requestedAt);
+                    Draw();
+                }
             }
+            if (tradeSeconds && finished)
+                coverage = ("Binance · предел истории сделок 48 ч", null);
             return result.Length > 0;
         }
 
@@ -591,6 +623,7 @@ internal sealed partial class CandlePlot : FrameworkElement
     internal const int MaxVisibleBars = 6000;
     private const double LatestFraction = .8;
     internal bool Compact { get; init; }
+    internal double? LiveCandleFraction { get; init; }
     private double CompactAxisWidth
     {
         get
@@ -630,7 +663,7 @@ internal sealed partial class CandlePlot : FrameworkElement
     private (double Low, double High)? fixedPrice;
     private Drag? drag;
     private Point rulerEnd;
-    private enum Operation { Pan, InterestPan, Time, Price, InterestPrice, Ruler, PriceAlert }
+    private enum Operation { Pan, InterestPan, Time, Price, InterestPrice, Ruler, PriceAlert, Replay }
     private sealed record Drag(Operation Mode, Point Start, View View, double Visible, MouseButton? Button, InterestAxis? Interest);
     private readonly record struct View(Rect Plot, double Start, double End, double Low, double High, double[]? PaneHeights = null)
     {
@@ -659,7 +692,7 @@ internal sealed partial class CandlePlot : FrameworkElement
         if (reset) Reset();
         else
         {
-            if (manualEnd is { } end && candles.Length > 0) manualEnd = ClampEnd(end, visible);
+            if (!IsReplayPlayback && manualEnd is { } end && candles.Length > 0) manualEnd = ClampEnd(end, visible);
             InvalidateVisual();
         }
     }
@@ -788,6 +821,7 @@ internal sealed partial class CandlePlot : FrameworkElement
         DrawPriceLevelBadges(dc, view, priceStep);
         if (drag is { Mode: Operation.Ruler } measure) DrawRuler(dc, measure);
         UpdateCrosshairAxes(view, priceStep, priceBadge, interestScales);
+        DrawReplayCursor(dc, view);
     }
 
     private void DrawRuler(DrawingContext dc, Drag measure)
@@ -860,6 +894,8 @@ internal sealed partial class CandlePlot : FrameworkElement
     {
         if (drag != null || CurrentView() is not { } view) return false;
         bool inPlot = view.ContainsPricePlot(at);
+        if (button == MouseButton.Left && inPlot && OnReplayCursor(at, view))
+            return Start(Operation.Replay, at, view, button);
         if (button == MouseButton.Left && inPlot && DrawingClick(at, view))
         {
             if (IsMouseCaptured) SetCrosshairPosition(null);
@@ -949,7 +985,8 @@ internal sealed partial class CandlePlot : FrameworkElement
 
     internal Cursor? ScaleCursor(Point at)
     {
-        if (drag?.Mode == Operation.Time) return Cursors.SizeWE;
+        if (drag?.Mode is Operation.Time or Operation.Replay) return Cursors.SizeWE;
+        if (ReplayCursor.HasValue && CurrentView() is { } preview && OnReplayCursor(at, preview)) return Cursors.SizeWE;
         if (drag?.Mode is Operation.Price or Operation.InterestPrice) return Cursors.SizeNS;
         if (drag != null || candles.Length == 0 || ActualWidth < 100 || ActualHeight < 48) return null;
         if (at.X < PlotRight) return at.Y >= ActualHeight - TimeAxisHeight ? Cursors.SizeWE : null;
@@ -965,6 +1002,9 @@ internal sealed partial class CandlePlot : FrameworkElement
         double dy = (point.Y - move.Start.Y) / view.Plot.Height;
         switch (move.Mode)
         {
+            case Operation.Replay:
+                MoveReplayCursor(view, point);
+                break;
             case Operation.PriceAlert:
                 MovePriceAlert(view, point.Y - move.Start.Y);
                 break;
@@ -1004,6 +1044,9 @@ internal sealed partial class CandlePlot : FrameworkElement
 
     protected override void OnMouseUp(MouseButtonEventArgs e)
     {
+        if (e.ChangedButton == MouseButton.Left && ReplayCursor.HasValue && !IsReplayPlayback &&
+            drag is { Mode: Operation.Pan } pan && (e.GetPosition(this) - pan.Start).Length < 3)
+            MoveReplayCursor(pan.View, pan.Start);
         if (e.ChangedButton == MouseButton.Left && drag is { Mode: Operation.PriceAlert } alertMove)
         {
             MovePriceAlert(alertMove.View, e.GetPosition(this).Y - alertMove.Start.Y);
@@ -1020,7 +1063,7 @@ internal sealed partial class CandlePlot : FrameworkElement
 
     public void CancelGesture()
     {
-        drag = null;
+        EndPlotDrag();
         movingAnchor = null;
         priceAlertPreview = null;
         if (IsMouseCaptured) ReleaseMouseCapture();
@@ -1030,7 +1073,7 @@ internal sealed partial class CandlePlot : FrameworkElement
 
     protected override void OnLostMouseCapture(MouseEventArgs e)
     {
-        drag = null;
+        EndPlotDrag();
         movingAnchor = null;
         priceAlertPreview = null;
         SetCrosshairPosition(null);
@@ -1046,6 +1089,10 @@ internal sealed partial class CandlePlot : FrameworkElement
     private static double ClampCount(double count) => Math.Clamp(count, 8, MaxVisibleBars);
     private double LiveEnd(double count)
     {
+        if (IsReplayPlayback && ReplayCursor is long time)
+            return time + count * .22 * BarTime;
+        if (LiveCandleFraction is double fraction)
+            return candles[^1].Time + (.5 + (1 - fraction) * count) * BarTime;
         if (!Compact || ActualWidth < 100) return FollowEnd(candles[^1].Time,count,BarTime);
         double width = Math.Max(1,ActualWidth-CompactAxisWidth-2);
         // Keep the entire last candle plus a small breathing space at every zoom.

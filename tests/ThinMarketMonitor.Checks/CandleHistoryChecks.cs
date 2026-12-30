@@ -75,6 +75,7 @@ internal static class CandleHistoryChecks
         Check(daily.Snapshot() is [{ Time: var time, Close: 60001 }] && time == dayStart &&
             ExchangeApi.CandleOffset(htx, 14400) == 0, "the HTX daily stream joins the actual UTC+8 candle");
         await KuCoinTruncation();
+        await ReplayChecks.Run();
         Console.WriteLine("WEEX WXT Spot history, ranges, partial errors, contract routing and HTX daily/live join passed.");
     }
 

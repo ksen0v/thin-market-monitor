@@ -5,6 +5,9 @@ using ThinMarketMonitor;
 try
 {
 if (args is ["--spread"]) return await SpreadChecks.Live();
+if (args is ["--binance-seconds"]) return await ReplayChecks.Live();
+if (args is ["--replay"]) { await ColibriChecks.RunUiCheck(ReplayChecks.Ui); return 0; }
+if (args is ["--seconds-speed", var symbol, var timestamp]) return await ReplayChecks.Speed(symbol, long.Parse(timestamp));
 if (args is ["--volume-live"]) return await VolumeGrowthChecks.Live();
 if (args is ["--new-venues"]) return await ExtendedVenueChecks.Live();
 if (args is ["--indicators-live"]) return await ChartFeatureChecks.Live();

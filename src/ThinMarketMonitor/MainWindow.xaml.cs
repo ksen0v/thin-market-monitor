@@ -123,7 +123,7 @@ public partial class MainWindow : Window, IDisposable
             cell.BlacklistRequested += BlacklistSignalCoin;
             BindPriceAlerts(cell);
         }
-        overviewChart = new ChartCell(api, 0, null, Save, () => ++order, () => settings.Ruler, () => settings.FrameButtons, chartFeatures, compact:true)
+        overviewChart = new ChartCell(api, 0, null, Save, () => ++order, () => settings.Ruler, () => settings.FrameButtons, chartFeatures, compact:true, allowReplay:true)
         {
             Choice = settings.OverviewChoice,
             PlotHeight = double.NaN

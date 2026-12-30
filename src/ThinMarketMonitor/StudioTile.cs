@@ -104,7 +104,7 @@ public partial class MainWindow
                     var features = new ChartFeatures(config, Host.api, s => Host.catalogs.GetValueOrDefault(s),
                         () => { options.Indicators = config.OverviewIndicators; Host.Save(); });
                     Chart = new ChartCell(Host.api, 0, null, Host.Save, () => ++Host.order, () => desk.Config.Ruler,
-                        () => desk.Config.FrameButtons, features, compact: true, tileHeader:title) { PlotHeight = double.NaN };
+                        () => desk.Config.FrameButtons, features, compact: true, tileHeader:title, allowReplay:true) { PlotHeight = double.NaN };
                     Chart.SetFrame(options.Frame);
                     Chart.FrameChanged += f => { options.Frame = f; Host.Save(); };
                     Chart.OpenInColibri += m => Host.colibri.Open(m);

@@ -77,7 +77,7 @@ internal sealed partial class CandlePlot
 
     internal string? CandleGapLabel(long time)
     {
-        if (Instrument is not { } market || candles.Length == 0 || Frame < 60 && !ExchangeApi.NativeSeconds(market)) return null;
+        if (Instrument is not { } market || candles.Length == 0 || !ExchangeApi.HasHistory(market, Frame)) return null;
         long stamp = ExchangeApi.CandleStart(time, BarTime, ExchangeApi.CandleOffset(market, Frame));
         int bar = CandleIndex(stamp, after: false);
         if (bar < candles.Length && candles[bar].Time == stamp) return null;

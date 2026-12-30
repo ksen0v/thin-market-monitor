@@ -169,7 +169,7 @@ internal sealed partial class CandlePlot
                 below + height > pane.Bottom) ? above : below;
         }
         DrawCrosshairLabel(dc, number, new Rect(pane.Right, y, axisWidth, height), centered: false);
-        if (active == 0 && Instrument != null && pane.Height >= ChartSurface.AlertButtonSize &&
+        if (!Replaying && active == 0 && Instrument != null && pane.Height >= ChartSurface.AlertButtonSize &&
             double.TryParse(value, NumberStyles.Float, Russian, out var price) && PriceAlert.IsPrice(price))
         {
             double size = ChartSurface.AlertButtonSize;
